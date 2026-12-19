@@ -1,9 +1,10 @@
 using System.Text.Json.Nodes;
+using Npgsql;
 
 namespace Carta.Api;
 
-/// <summary>Consulta por CPF/CNPJ: embargos do IBAMA em nome do documento. O vínculo CPF/CNPJ → imóvel do CAR não é público.</summary>
-public sealed class Documento(FonteIbama ibama)
+/// <summary>Consulta por CPF/CNPJ: embargos do IBAMA e Cadastro de Empregadores do MTE. O vínculo CPF/CNPJ → imóvel do CAR não é público.</summary>
+public sealed class Documento(FonteIbama ibama, NpgsqlDataSource banco)
 {
     public static string? Normalizar(string doc)
     {
@@ -54,12 +55,7 @@ public sealed class Documento(FonteIbama ibama)
                     fonte = FonteIbama.Nome, link = FonteIbama.Link, dataBase = DateTimeOffset.Now.ToString("yyyy-MM-dd"),
                     evidencias = lista,
                 },
-                new
-                {
-                    codigo = "trabalho_escravo", titulo = "Cadastro de empregadores (trabalho análogo ao de escravo)", resultado = "sem_dado",
-                    detalhe = "Lista do MTE ainda não carregada no CARta.", fonte = "MTE — Cadastro de Empregadores",
-                    link = "https://www.gov.br/trabalho-e-emprego/",
-                },
+                await FonteMte.Checar(banco, doc, ct),
             },
             referencia = Avaliador.Referencia,
             consultadoEm = DateTimeOffset.Now,

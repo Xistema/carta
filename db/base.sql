@@ -68,3 +68,20 @@ create table if not exists carta.consulta (
     quando       timestamptz not null default now()
 );
 create index if not exists consulta_quando on carta.consulta (quando);
+
+-- Cadastro de Empregadores (MTE, trabalho análogo ao de escravo): carregado por `dotnet run ... -- carregar-mte`, que troca tudo
+create table if not exists carta.mte_empregador (
+    id                 serial primary key,
+    documento          text not null,           -- só dígitos (CPF 11, CNPJ 14)
+    nome               text not null,
+    estabelecimento    text,
+    uf                 text,
+    trabalhadores      int,
+    decisao_data       date,                    -- decisão administrativa de procedência
+    inclusao_data      date,                    -- última inclusão no cadastro
+    inclusao_texto     text,                    -- como o MTE publicou (pode ter períodos de reinclusão)
+    fonte_atualizacao  date not null,           -- data da versão da lista
+    carregado_em       timestamptz not null default now()
+);
+create index if not exists mte_empregador_documento on carta.mte_empregador (documento);
+create index if not exists mte_empregador_raiz on carta.mte_empregador (left(documento, 8)) where length(documento) = 14;

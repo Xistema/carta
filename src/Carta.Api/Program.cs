@@ -30,6 +30,18 @@ builder.Services.AddHttpClient<FonteInpe>(h =>
 builder.Services.AddTransient<Avaliador>();
 builder.Services.AddTransient<Documento>();
 
+
+// carga da lista do MTE (rodar de tempos em tempos): dotnet run --project src/Carta.Api --no-launch-profile -- carregar-mte
+if (args.Contains("carregar-mte"))
+{
+    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+    http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 CARta/0.1");
+    var (n, versao) = await FonteMte.Carregar(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Carta")
+        ?? "Host=/var/run/postgresql;Database=carta;Username=carta"), http, CancellationToken.None);
+    Console.WriteLine($"MTE: {n} empregadores carregados (lista atualizada em {versao:dd/MM/yyyy}).");
+    return;
+}
+
 var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();

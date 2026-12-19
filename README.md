@@ -17,7 +17,8 @@ Protótipo. O resultado **não substitui** a análise da instituição financeir
 | Embargos em nome do CPF/CNPJ | IBAMA, PAMGIA | impede |
 | Desmatamento anual (interseção geométrica, com ano e hectares sobrepostos) | INPE, PRODES (TerraBrasilis, WFS `geoserver/ows`; `yearly_deforestation` de cada bioma) | conferir ("a conferir no MCR 2-9"; não decide vedação) |
 | Alertas de desmatamento (data, classe e hectares sobrepostos) | INPE, DETER (TerraBrasilis; `deter-amz:deter_amz` e `deter-cerrado-nb:deter_cerrado`) | conferir; só Amazônia e Cerrado, nos outros biomas **sem dado** |
-| Floresta pública não destinada, cadastro de empregadores (MTE) | SFB, MTE | ainda **sem dado** |
+| Cadastro de empregadores (trabalho análogo ao de escravo, "lista suja") | MTE, lista oficial em gov.br carregada em `carta.mte_empregador` | impede se o CPF/CNPJ consta (CNPJ também pela raiz, com aviso); passa citando a versão da lista; sem dado se a lista não foi carregada ou se a consulta é só pelo CAR (a base do CAR não informa o titular) |
+| Floresta pública não destinada | SFB | ainda **sem dado** |
 
 PRODES e DETER: a camada vem do bioma informado pelo SICAR; busca por caixa (BBOX) do imóvel, no máximo 2000 feições por consulta (se passar, a ficha avisa), e a interseção exata é feita no PostGIS (`carta.prodes`, `carta.deter`). Sem cruzamento = passa; base do INPE fora do ar = sem dado. A ficha lista as 50 ocorrências mais recentes.
 
@@ -30,7 +31,7 @@ Chave no cabeçalho `X-Api-Key` (guardada só como hash SHA-256 em `carta.chave`
 | `GET /v1/car/{cod}?renovar=true` | ficha JSON (cache de 24 h; `renovar` força nova consulta) |
 | `GET /v1/car/{cod}/mapa` | GeoJSON do imóvel e dos embargos |
 | `GET /v1/car/{cod}/laudo.pdf` | laudo em PDF |
-| `GET /v1/documento/{cpfCnpj}` | embargos em nome do documento (CPF mascarado na resposta) |
+| `GET /v1/documento/{cpfCnpj}` | embargos do IBAMA e Cadastro de Empregadores do MTE em nome do documento (CPF mascarado na resposta) |
 | `GET /saude` | situação do serviço |
 
 Erros: `400` código ou documento inválido; `401` sem chave; `404` imóvel inexistente na base pública; `503` fonte pública fora do ar.
@@ -46,6 +47,12 @@ psql -d carta -f db/base.sql
 export ConnectionStrings__Carta='Host=...;Database=carta;Username=...;Password=...'
 export ASPNETCORE_URLS=http://127.0.0.1:5310
 dotnet run --project src/Carta.Api --no-launch-profile
+```
+
+Cadastro de empregadores do MTE (carga inicial e a cada atualização da lista, que o MTE publica algumas vezes por ano; sem a carga a checagem sai "sem dado"). Baixa o `.csv` e o `.txt` (só para a data da versão) de gov.br, não precisa de `pdftotext`, e troca o conteúdo de `carta.mte_empregador` numa transação:
+
+```bash
+dotnet run --project src/Carta.Api --no-launch-profile -- carregar-mte
 ```
 
 Criar uma chave: gere um valor aleatório e grave o SHA-256 em hexadecimal:

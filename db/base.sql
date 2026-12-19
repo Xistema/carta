@@ -21,6 +21,24 @@ create table if not exists carta.embargo_ibama (
 );
 create index if not exists embargo_ibama_geom on carta.embargo_ibama using gist (geom);
 
+-- desmatamento anual do PRODES (INPE) já visto, por camada:uuid
+create table if not exists carta.prodes (
+    chave        text primary key,
+    atributos    jsonb not null,
+    geom         geometry(MultiPolygon, 4326),
+    buscado_em   timestamptz not null default now()
+);
+create index if not exists prodes_geom on carta.prodes using gist (geom);
+
+-- alertas do DETER (INPE) já vistos, por camada:gid
+create table if not exists carta.deter (
+    chave        text primary key,
+    atributos    jsonb not null,
+    geom         geometry(MultiPolygon, 4326),
+    buscado_em   timestamptz not null default now()
+);
+create index if not exists deter_geom on carta.deter using gist (geom);
+
 -- ficha pronta (resposta da API), guardada por 24 h
 create table if not exists carta.ficha (
     cod_imovel   text primary key,

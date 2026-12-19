@@ -16,7 +16,7 @@ public sealed record Ficha(
     string Resultado, string Resumo, IReadOnlyList<Checagem> Checagens, IReadOnlyList<string> NaoVerificados,
     string Referencia, DateTimeOffset ConsultadoEm);
 
-public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama ibama, ILogger<Avaliador> log)
+public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama ibama, FonteInpe inpe, ILogger<Avaliador> log)
 {
     static readonly System.Globalization.CultureInfo Br = new("pt-BR");
     public static readonly TimeSpan Validade = TimeSpan.FromHours(24);
@@ -46,6 +46,10 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
         decimal? area = geom is null ? null : await GuardarImovel(cod, p, geom, ct);
 
         var dataCar = DateTimeOffset.Now.ToString("yyyy-MM-dd");
+        // as consultas ao INPE são as mais lentas: saem em paralelo com o resto
+        var bioma = Bioma(Texto(p, "bioma"));
+        var prodes = ChecarInpe(cod, bioma, geom, "prodes", ct);
+        var deter = ChecarInpe(cod, bioma, geom, "deter", ct);
         var checagens = new List<Checagem>
         {
             ChecarSituacao(p, dataCar),
@@ -60,8 +64,8 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
                 null, null, "conferir", dataCar, ct),
             new("florestas_publicas", "Floresta Pública Não Destinada (tipo B)", "sem_dado",
                 "Cadastro Nacional de Florestas Públicas (SFB) ainda não carregado no CARta.", "SFB — CNFP", "https://www.gov.br/florestal/", null),
-            new("supressao_vegetacao", "Supressão de vegetação nativa após 31/07/2019", "sem_dado",
-                "Cruzamento com PRODES/DETER ainda não implementado.", "INPE — PRODES/DETER", "https://terrabrasilis.dpi.inpe.br/", null),
+            await prodes,
+            await deter,
             new("trabalho_escravo", "Cadastro de empregadores (trabalho análogo ao de escravo)", "sem_dado",
                 "Depende do CPF/CNPJ do produtor: a base pública do CAR não informa o titular. Use GET /v1/documento/{cpfCnpj}.",
                 "MTE — Cadastro de Empregadores", "https://www.gov.br/trabalho-e-emprego/", null),
@@ -75,7 +79,7 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
                 ? ("conferir", "Sem impedimento automático; conferir: " + string.Join("; ", conferir.Select(c => c.Titulo)) + ".")
                 : ("apto", "Sem impedimento nas checagens disponíveis.");
 
-        var ficha = new Ficha(cod, Texto(p, "uf") ?? cod[..2], Texto(p, "municipio") ?? "", Bioma(Texto(p, "bioma")),
+        var ficha = new Ficha(cod, Texto(p, "uf") ?? cod[..2], Texto(p, "municipio") ?? "", bioma,
             p["modulos_rurais"]?.GetValue<int>(), area, Texto(p, "status_imovel") ?? "", Texto(p, "situacao_analise"),
             resultado, resumo, checagens, checagens.Where(c => c.Resultado == "sem_dado").Select(c => c.Titulo).ToList(),
             Referencia, DateTimeOffset.Now);
@@ -148,6 +152,77 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
             : new("embargo_ibama", titulo, "impede",
                 $"{evid.Count} embargo(s) do IBAMA sobre {total.ToString("0.##", Br)} ha do imóvel.", FonteIbama.Nome, FonteIbama.Link,
                 maisRecente, evid);
+    }
+
+    /// <summary>PRODES ou DETER: feições do INPE que cruzam o imóvel, com a sobreposição calculada no PostGIS.
+    /// Qualquer cruzamento vira "conferir"; se a regra do MCR se aplica ao caso não é decidido aqui.</summary>
+    async Task<Checagem> ChecarInpe(string cod, string? bioma, JsonNode? geom, string tipo, CancellationToken ct)
+    {
+        var prodes = tipo == "prodes";
+        var (codigo, titulo, fonte) = prodes
+            ? ("prodes", "Desmatamento (PRODES)", FonteInpe.NomeProdes)
+            : ("deter", "Alertas de desmatamento (DETER)", FonteInpe.NomeDeter);
+        Checagem SemDado(string motivo) => new(codigo, titulo, "sem_dado", motivo, fonte, FonteInpe.Link, null);
+
+        var camada = prodes ? FonteInpe.CamadaProdes(bioma) : FonteInpe.CamadaDeter(bioma);
+        if (geom is null) return SemDado("Sem geometria do imóvel para cruzar com a base do INPE.");
+        if (camada is null)
+            return SemDado(bioma is null || !prodes
+                ? $"O INPE não publica {(prodes ? "o PRODES" : "o DETER")} para o bioma {bioma ?? "do imóvel (não informado)"}."
+                : $"Bioma '{bioma}' sem camada do PRODES.");
+
+        JsonArray feicoes; bool truncado;
+        try { (feicoes, truncado) = await inpe.NaCaixa(camada, Caixa.De(geom), ct); }
+        catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
+        {
+            log.LogWarning(e, "INPE fora ao consultar {Camada} de {Cod}", camada, cod);
+            return SemDado($"Base do INPE ({camada}) indisponível agora.");
+        }
+
+        var achados = new List<(string Ordem, JsonObject Ev)>();
+        decimal total = 0, desde2019 = 0;
+        foreach (var f in feicoes)
+        {
+            var a = f!["properties"]!.AsObject();
+            var chave = camada + ":" + Texto(a, prodes ? "uuid" : "gid");
+            var inter = await GuardarInpeEIntersectar(prodes ? "prodes" : "deter", cod, chave, a, f["geometry"], ct);
+            if (inter <= 0.0001m) continue; // só encosta na divisa
+            total += inter;
+            var data = Texto(a, prodes ? "image_date" : "view_date") ?? "";
+            var ev = new JsonObject();
+            if (prodes)
+            {
+                ev["ano"] = a["year"]?.DeepClone();
+                ev["classe"] = Texto(a, "class_name");
+                ev["dataImagem"] = data;
+                if (a["year"] is JsonValue y && y.TryGetValue<int>(out var ano) && ano >= 2019) desde2019 += inter;
+            }
+            else
+            {
+                ev["data"] = data;
+                ev["classe"] = Texto(a, "classname");
+            }
+            ev["sobreposicaoHa"] = inter;
+            achados.Add((data, ev));
+        }
+
+        var hoje = DateTimeOffset.Now.ToString("yyyy-MM-dd");
+        if (achados.Count == 0)
+            return new(codigo, titulo, truncado ? "conferir" : "passa",
+                truncado ? $"A consulta ao INPE passou de {FonteInpe.Limite} feições na caixa do imóvel e foi cortada; sem cruzamento nas feições lidas. A conferir no MCR 2-9."
+                         : prodes ? "Nenhum polígono de desmatamento do PRODES cruza o imóvel." : "Nenhum alerta do DETER cruza o imóvel.",
+                fonte, FonteInpe.Link, hoje);
+
+        const int mostrar = 50;
+        var recentes = achados.OrderByDescending(x => x.Ordem, StringComparer.Ordinal).ToList();
+        var evid = new JsonArray();
+        foreach (var x in recentes.Take(mostrar)) evid.Add(x.Ev);
+        var sobre = $"{achados.Count} {(prodes ? "polígono(s) de desmatamento" : "alerta(s)")} sobre {total.ToString("0.##", Br)} ha do imóvel"
+            + (prodes ? $" ({desde2019.ToString("0.##", Br)} ha de 2019 em diante)" : "");
+        var detalhe = sobre + ". A conferir no MCR 2-9."
+            + (achados.Count > mostrar ? $" Lista dos {mostrar} mais recentes." : "")
+            + (truncado ? $" A consulta passou de {FonteInpe.Limite} feições e foi cortada: pode haver mais." : "");
+        return new(codigo, titulo, "conferir", detalhe, fonte, FonteInpe.Link, recentes[0].Ordem is { Length: > 0 } d ? d : hoje, evid);
     }
 
     async Task<Checagem> ChecarSobreposicao(string cod, JsonObject p, JsonNode? geom, string campo, string codigo, string titulo,
@@ -241,6 +316,28 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
             await cmd.ExecuteNonQueryAsync(ct);
         }
         return await Intersectar(cod, geom, ct);
+    }
+
+    /// <summary>Guarda a feição do INPE (carta.prodes ou carta.deter) e devolve os hectares do imóvel que ela cobre.</summary>
+    async Task<decimal> GuardarInpeEIntersectar(string tabela, string cod, string chave, JsonObject atributos, JsonNode? geom, CancellationToken ct)
+    {
+        if (geom is null) return 0;
+        // o nome da tabela vem só das duas constantes acima, nunca de entrada externa
+        await using var cmd = banco.CreateCommand($"""
+            with g as (select st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson($3), 4326)), 3)) g),
+            ins as (
+              insert into carta.{tabela} (chave, atributos, geom)
+              select $1, $2, g from g
+              on conflict (chave) do update set atributos = excluded.atributos, geom = excluded.geom, buscado_em = now()
+            )
+            select coalesce(round((st_area(st_intersection(i.geom, g.g)::geography) / 10000)::numeric, 4), 0)
+              from carta.imovel i, g where i.cod_imovel = $4
+            """);
+        cmd.Parameters.AddWithValue(chave);
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, atributos.ToJsonString());
+        cmd.Parameters.AddWithValue(geom.ToJsonString());
+        cmd.Parameters.AddWithValue(cod);
+        return await cmd.ExecuteScalarAsync(ct) is decimal d ? d : 0;
     }
 
     /// <summary>Hectares do imóvel (já guardado) cobertos pela geometria.</summary>

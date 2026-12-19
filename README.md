@@ -15,7 +15,11 @@ Protótipo. O resultado **não substitui** a análise da instituição financeir
 | Território quilombola | SICAR | impede |
 | Terras da União (glebas federais) | SICAR | conferir |
 | Embargos em nome do CPF/CNPJ | IBAMA, PAMGIA | impede |
-| Floresta pública não destinada, supressão após 31/07/2019, cadastro de empregadores (MTE) | SFB, INPE, MTE | ainda **sem dado** |
+| Desmatamento anual (interseção geométrica, com ano e hectares sobrepostos) | INPE, PRODES (TerraBrasilis, WFS `geoserver/ows`; `yearly_deforestation` de cada bioma) | conferir ("a conferir no MCR 2-9"; não decide vedação) |
+| Alertas de desmatamento (data, classe e hectares sobrepostos) | INPE, DETER (TerraBrasilis; `deter-amz:deter_amz` e `deter-cerrado-nb:deter_cerrado`) | conferir; só Amazônia e Cerrado, nos outros biomas **sem dado** |
+| Floresta pública não destinada, cadastro de empregadores (MTE) | SFB, MTE | ainda **sem dado** |
+
+PRODES e DETER: a camada vem do bioma informado pelo SICAR; busca por caixa (BBOX) do imóvel, no máximo 2000 feições por consulta (se passar, a ficha avisa), e a interseção exata é feita no PostGIS (`carta.prodes`, `carta.deter`). Sem cruzamento = passa; base do INPE fora do ar = sem dado. A ficha lista as 50 ocorrências mais recentes.
 
 ## API
 

@@ -79,6 +79,8 @@ function evidencias(c) {
   return c.evidencias.map(e => {
     if (e.tad) return `<div class="ev">TAD ${esc(e.tad)}${e.autoInfracao ? " · auto " + esc(e.autoInfracao) : ""} · ${data(e.dataEmbargo)}`
       + `${e.sobreposicaoHa != null ? " · " + br(e.sobreposicaoHa) + " ha no imóvel" : ""}${e.municipio ? " · " + esc(e.municipio) + "/" + esc(e.uf) : ""}</div>`;
+    if (e.ano != null || e.data) return `<div class="ev">${e.ano != null ? "PRODES " + esc(e.ano) + " · imagem de " + data(e.dataImagem) : "Alerta de " + data(e.data)}`
+      + `${e.classe ? " · " + esc(e.classe) : ""} · ${br(e.sobreposicaoHa)} ha no imóvel</div>`;
     return `<div class="ev">${esc(e.nome || JSON.stringify(e))}</div>`;
   }).join("");
 }

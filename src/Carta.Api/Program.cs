@@ -21,6 +21,12 @@ builder.Services.AddHttpClient<FonteIbama>(h =>
     h.Timeout = TimeSpan.FromSeconds(20);
     h.DefaultRequestHeaders.UserAgent.ParseAdd("CARta/0.1");
 });
+builder.Services.AddHttpClient<FonteInpe>(h =>
+{
+    h.BaseAddress = new Uri("https://terrabrasilis.dpi.inpe.br/");
+    h.Timeout = TimeSpan.FromSeconds(30);
+    h.DefaultRequestHeaders.UserAgent.ParseAdd("CARta/0.1");
+});
 builder.Services.AddTransient<Avaliador>();
 builder.Services.AddTransient<Documento>();
 

@@ -96,6 +96,52 @@ public sealed class FonteIbama(HttpClient http)
     }
 }
 
+/// <summary>PRODES (desmatamento anual) e DETER (alertas) do INPE, publicados no GeoServer do TerraBrasilis (WFS, ows). Uma camada de
+/// PRODES por bioma; o DETER só existe para Amazônia e Cerrado.</summary>
+public sealed class FonteInpe(HttpClient http)
+{
+    public const string Link = "https://terrabrasilis.dpi.inpe.br/";
+    public const string NomeProdes = "INPE — PRODES, desmatamento anual (TerraBrasilis)";
+    public const string NomeDeter = "INPE — DETER, alertas de desmatamento (TerraBrasilis)";
+    /// <summary>Máximo de feições por consulta; se a caixa do imóvel tiver mais, o resultado vem truncado e a ficha avisa.</summary>
+    public const int Limite = 2000;
+
+    // nomes conferidos no GetCapabilities de 19/12/2026
+    static readonly Dictionary<string, string> Prodes = new()
+    {
+        ["Amazônia"] = "prodes-amazon-nb:yearly_deforestation_biome",
+        ["Cerrado"] = "prodes-cerrado-nb:yearly_deforestation",
+        ["Mata Atlântica"] = "prodes-mata-atlantica-nb:yearly_deforestation",
+        ["Caatinga"] = "prodes-caatinga-nb:yearly_deforestation",
+        ["Pampa"] = "prodes-pampa-nb:yearly_deforestation",
+        ["Pantanal"] = "prodes-pantanal-nb:yearly_deforestation",
+    };
+    static readonly Dictionary<string, string> Deter = new()
+    {
+        ["Amazônia"] = "deter-amz:deter_amz",
+        ["Cerrado"] = "deter-cerrado-nb:deter_cerrado",
+    };
+
+    public static string? CamadaProdes(string? bioma) => bioma is not null && Prodes.TryGetValue(bioma, out var c) ? c : null;
+    public static string? CamadaDeter(string? bioma) => bioma is not null && Deter.TryGetValue(bioma, out var c) ? c : null;
+
+    /// <summary>Feições da camada que cruzam o retângulo (a interseção exata é feita no PostGIS) e se a lista foi cortada em <see cref="Limite"/>.</summary>
+    public async Task<(JsonArray Feicoes, bool Truncado)> NaCaixa(string camada, Caixa c, CancellationToken ct)
+    {
+        var url = "geoserver/ows?service=WFS&version=2.0.0&request=GetFeature&outputFormat=application/json&srsName=EPSG:4326"
+            + $"&typeNames={camada}&bbox={string.Create(CultureInfo.InvariantCulture, $"{c.X1},{c.Y1},{c.X2},{c.Y2},EPSG:4326")}&count={Limite}";
+        using var resp = await http.GetAsync(url, ct);
+        resp.EnsureSuccessStatusCode();
+        var corpo = await resp.Content.ReadAsStringAsync(ct);
+        if (!corpo.TrimStart().StartsWith('{'))
+            throw new FonteForaException($"INPE respondeu algo que não é JSON na camada {camada}");
+        var no = JsonNode.Parse(corpo)!;
+        var feicoes = no["features"]!.AsArray();
+        var casadas = no["numberMatched"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : feicoes.Count;
+        return (feicoes, casadas > feicoes.Count);
+    }
+}
+
 public readonly record struct Caixa(double X1, double Y1, double X2, double Y2)
 {
     public override string ToString() => string.Create(CultureInfo.InvariantCulture, $"{X1},{Y1},{X2},{Y2},'EPSG:4326'");

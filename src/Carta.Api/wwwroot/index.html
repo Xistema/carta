@@ -81,6 +81,8 @@ function evidencias(c) {
       + `${e.sobreposicaoHa != null ? " · " + br(e.sobreposicaoHa) + " ha no imóvel" : ""}${e.municipio ? " · " + esc(e.municipio) + "/" + esc(e.uf) : ""}</div>`;
     if (e.ano != null || e.data) return `<div class="ev">${e.ano != null ? "PRODES " + esc(e.ano) + " · imagem de " + data(e.dataImagem) : "Alerta de " + data(e.data)}`
       + `${e.classe ? " · " + esc(e.classe) : ""} · ${br(e.sobreposicaoHa)} ha no imóvel</div>`;
+    if (e.codigo && e.categoria) return `<div class="ev">${esc(e.nome)} · ${esc(e.codigo)} · ${esc(e.categoria)}${e.municipio ? " · " + esc(e.municipio) + "/" + esc(e.uf) : ""}`
+      + ` · ${br(e.sobreposicaoHa)} ha no imóvel</div>`;
     return `<div class="ev">${esc(e.nome || JSON.stringify(e))}</div>`;
   }).join("");
 }

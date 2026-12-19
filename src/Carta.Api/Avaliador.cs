@@ -240,7 +240,7 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
             return SemDado("Base do Serviço Florestal Brasileiro (CNFP) indisponível agora.");
         }
 
-        var dataBase = await cnfp.DataBase(ct) ?? DateTimeOffset.Now.ToString("yyyy-MM-dd");
+        var dataBase = DateTimeOffset.Now.ToString("yyyy-MM-dd"); // data da consulta; a edição do cadastro vai no nome da fonte
         var achados = new List<(decimal Ha, JsonObject Ev)>();
         var chaves = new List<string>();
         foreach (var f in feicoes)
@@ -283,8 +283,8 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
     async Task<decimal> AreaUniao(string cod, List<string> chaves, CancellationToken ct)
     {
         await using var cmd = banco.CreateCommand("""
-            select coalesce(round((st_area(st_intersection(i.geom, (select st_union(c.geom) from carta.cnfp c where c.chave = any($2)))::geography) / 10000)::numeric, 4), 0)
-              from carta.imovel i where i.cod_imovel = $1
+            select coalesce(round((st_area(st_union(st_intersection(i.geom, c.geom))::geography) / 10000)::numeric, 4), 0)
+              from carta.imovel i, carta.cnfp c where i.cod_imovel = $1 and c.chave = any($2)
             """);
         cmd.Parameters.AddWithValue(cod);
         cmd.Parameters.AddWithValue(chaves.ToArray());
@@ -388,7 +388,7 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
     async Task<decimal> GuardarInpeEIntersectar(string tabela, string cod, string chave, JsonObject atributos, JsonNode? geom, CancellationToken ct)
     {
         if (geom is null) return 0;
-        // o nome da tabela vem só das duas constantes acima, nunca de entrada externa
+        // o nome da tabela vem só de constantes do código (prodes, deter, cnfp), nunca de entrada externa
         await using var cmd = banco.CreateCommand($"""
             with g as (select st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson($3), 4326)), 3)) g),
             ins as (

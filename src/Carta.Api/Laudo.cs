@@ -78,6 +78,10 @@ public static class Laudo
                             foreach (var e in ev)
                                 d.Item().PaddingTop(2).Text($"TAD {e!["tad"]} · auto {e["autoInfracao"]} · embargo em {Data(e["dataEmbargo"]?.ToString())} · " +
                                                             $"{(e["sobreposicaoHa"]?.GetValue<double>() ?? 0).ToString("0.##", new System.Globalization.CultureInfo("pt-BR"))} ha no imóvel").FontSize(8);
+                        if (ch.Codigo == "florestas_publicas" && ch.Evidencias is System.Text.Json.Nodes.JsonArray fp)
+                            foreach (var e in fp)
+                                d.Item().PaddingTop(2).Text($"{e!["nome"]} · {e["codigo"]} · {e["categoria"]} · {e["municipio"]}/{e["uf"]} · " +
+                                                            $"{(e["sobreposicaoHa"]?.GetValue<double>() ?? 0).ToString("0.##", new System.Globalization.CultureInfo("pt-BR"))} ha no imóvel").FontSize(8);
                         if (ch.Codigo is "prodes" or "deter" && ch.Evidencias is System.Text.Json.Nodes.JsonArray inpe)
                             foreach (var e in inpe)
                                 d.Item().PaddingTop(2).Text((ch.Codigo == "prodes" ? $"PRODES {e!["ano"]} · imagem de {Data(e["dataImagem"]?.ToString())}" : $"Alerta de {Data(e!["data"]?.ToString())}") +

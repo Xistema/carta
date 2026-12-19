@@ -146,15 +146,13 @@ public sealed class FonteInpe(HttpClient http)
 /// Só as florestas tipo B (sem destinação: campo tipo = 'TIPO B', protecao = 'SEM DESTINACAO'); as tipo A (já destinadas) não entram.</summary>
 public sealed class FonteCnfp(HttpClient http)
 {
-    public const string Nome = "SFB — Cadastro Nacional de Florestas Públicas, tipo B (mapas.florestal.gov.br)";
+    public const string Nome = "SFB — Cadastro Nacional de Florestas Públicas, edição 2024 retificada em 17/07/2025, tipo B (mapas.florestal.gov.br)";
     public const string Link = "https://www.gov.br/florestal/pt-br/assuntos/cadastro-nacional-de-florestas-publicas";
     /// <summary>Máximo de florestas por consulta; se o imóvel cruzar mais, a ficha avisa.</summary>
     public const int Limite = 500;
     // item público "Cadastro Nacional de Florestas Públicas_Atualização 2024_Retificado" (conferido em 19/12/2026: 20.829 feições, 3.003 tipo B)
     const string Servico = "server/rest/services/Hosted/Cadastro_Nacional_de_Florestas_P%C3%BAblicas_Atualiza%C3%A7%C3%A3o_2024_Retificado/FeatureServer/0";
     public const string Campos = "fid,nome,codigo,categoria,classe,uf,municipio,bioma,anocriacao,area_ha,tipo";
-
-    string? _dataBase;
 
     /// <summary>Florestas tipo B que cruzam o polígono (GeoJSON em WGS84) e se a lista foi cortada em <see cref="Limite"/>.</summary>
     public async Task<(JsonArray Feicoes, bool Truncado)> QueCruzam(JsonNode geometria, CancellationToken ct)
@@ -189,22 +187,6 @@ public sealed class FonteCnfp(HttpClient http)
         var truncado = no["exceededTransferLimit"] is JsonValue v && v.TryGetValue<bool>(out var b) && b
                        || no["properties"]?["exceededTransferLimit"] is JsonValue v2 && v2.TryGetValue<bool>(out var b2) && b2;
         return (no["features"]!.AsArray(), truncado);
-    }
-
-    /// <summary>Data da última edição da camada (a base do CNFP não traz data por feição). Guardada em memória.</summary>
-    public async Task<string?> DataBase(CancellationToken ct)
-    {
-        if (_dataBase is not null) return _dataBase;
-        try
-        {
-            using var resp = await http.GetAsync(Servico + "?f=json", ct);
-            resp.EnsureSuccessStatusCode();
-            var ms = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct))!["editingInfo"]?["lastEditDate"];
-            if (ms is JsonValue v && v.TryGetValue<long>(out var t))
-                _dataBase = DateTimeOffset.FromUnixTimeMilliseconds(t).ToOffset(TimeSpan.FromHours(-3)).ToString("yyyy-MM-dd");
-        }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException) { }
-        return _dataBase;
     }
 }
 

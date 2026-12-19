@@ -54,13 +54,13 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
         {
             ChecarSituacao(p, dataCar),
             await ChecarEmbargos(cod, p, geom, ct),
-            await ChecarSobreposicao(cod, p, geom, "sobreposicao_area_indigena", "terra_indigena", "Terra Indígena",
+            await ChecarSobreposicao(cod, p, geom, area, "sobreposicao_area_indigena", "terra_indigena", "Terra Indígena",
                 "terra_indigena_imovel", "codigo,nome", "impede", dataCar, ct),
-            await ChecarSobreposicao(cod, p, geom, "sobreposicao_unidade_conservacao", "unidade_conservacao", "Unidade de Conservação",
+            await ChecarSobreposicao(cod, p, geom, area, "sobreposicao_unidade_conservacao", "unidade_conservacao", "Unidade de Conservação",
                 "unidade_conservacao_imovel", "nome,categoria", "conferir", dataCar, ct),
-            await ChecarSobreposicao(cod, p, geom, "sobreposicao_quilombo", "quilombo", "Território quilombola",
+            await ChecarSobreposicao(cod, p, geom, area, "sobreposicao_quilombo", "quilombo", "Território quilombola",
                 null, null, "impede", dataCar, ct),
-            await ChecarSobreposicao(cod, p, geom, "sobreposicao_terras_da_uniao", "terras_uniao", "Terras da União (glebas públicas federais)",
+            await ChecarSobreposicao(cod, p, geom, area, "sobreposicao_terras_da_uniao", "terras_uniao", "Terras da União (glebas públicas federais)",
                 null, null, "conferir", dataCar, ct),
             await ChecarFlorestaPublica(cod, geom, ct),
             await prodes,
@@ -298,8 +298,11 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
         return await cmd.ExecuteScalarAsync(ct) is decimal d ? d : 0;
     }
 
-    async Task<Checagem> ChecarSobreposicao(string cod, JsonObject p, JsonNode? geom, string campo, string codigo, string titulo,
-        string? camada, string? campos, string seHouver, string data, CancellationToken ct)
+    /// <summary>Sobreposição informada pelo SICAR. Quando a camada é pública, a interseção de cada feição é recalculada no PostGIS
+    /// e vira evidência; o total continua sendo o número do SICAR, que pode passar da área do imóvel (caso Humaitá/AM: 1.047,75 ha de
+    /// terras da União num imóvel de 1.026,08 ha). Nesse caso a ficha diz que é o imóvel todo, em vez de mostrar o número sem comentário.</summary>
+    async Task<Checagem> ChecarSobreposicao(string cod, JsonObject p, JsonNode? geom, decimal? areaImovel, string campo, string codigo,
+        string titulo, string? camada, string? campos, string seHouver, string data, CancellationToken ct)
     {
         var ha = Numero(p, campo);
         if (ha <= 0)
@@ -334,7 +337,12 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
         var obs = seHouver == "conferir" && codigo == "unidade_conservacao"
             ? " O impedimento depende da categoria e do domínio da unidade."
             : "";
-        return new(codigo, titulo, seHouver, $"{ha:0.####} ha sobrepostos{nomes}.{obs}", FonteCar.Nome, FonteCar.Link, data, evid);
+        // folga de 0,5%: o SICAR calcula a área em outra projeção e pequenas diferenças são esperadas
+        var detalhe = areaImovel is > 0 && ha > areaImovel.Value * 1.005m
+            ? $"O SICAR informa {ha.ToString("0.##", Br)} ha sobrepostos{nomes}, mais que a área do imóvel ({areaImovel.Value.ToString("0.##", Br)} ha):"
+              + " na prática, o imóvel inteiro." + (camada is null ? " A camada de origem não é pública, então a sobreposição não foi recalculada aqui." : "")
+            : $"{ha.ToString("0.##", Br)} ha sobrepostos{nomes}.";
+        return new(codigo, titulo, seHouver, detalhe + obs, FonteCar.Nome, FonteCar.Link, data, evid);
     }
 
     // ---------- banco ----------

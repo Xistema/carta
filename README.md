@@ -13,7 +13,7 @@ Protótipo. O resultado **não substitui** a análise da instituição financeir
 | Terra indígena | SICAR (sobreposição informada) | impede |
 | Unidade de conservação | SICAR | conferir |
 | Território quilombola | SICAR | impede |
-| Terras da União (glebas federais) | SICAR | conferir |
+| Terras da União (glebas federais) | SICAR (número informado; a camada `glebas_publicas_federais` vem vazia no WFS público e não dá para recalcular) | conferir; se o SICAR informar mais que a área do imóvel, a ficha diz que é o imóvel inteiro |
 | Embargos em nome do CPF/CNPJ | IBAMA, PAMGIA | impede |
 | Desmatamento anual (interseção geométrica, com ano e hectares sobrepostos) | INPE, PRODES (TerraBrasilis, WFS `geoserver/ows`; `yearly_deforestation` de cada bioma) | conferir ("a conferir no MCR 2-9"; não decide vedação) |
 | Alertas de desmatamento (data, classe e hectares sobrepostos) | INPE, DETER (TerraBrasilis; `deter-amz:deter_amz` e `deter-cerrado-nb:deter_cerrado`) | conferir; só Amazônia e Cerrado, nos outros biomas **sem dado** |

@@ -27,6 +27,12 @@ builder.Services.AddHttpClient<FonteInpe>(h =>
     h.Timeout = TimeSpan.FromSeconds(30);
     h.DefaultRequestHeaders.UserAgent.ParseAdd("CARta/0.1");
 });
+builder.Services.AddHttpClient<FonteCnfp>(h =>
+{
+    h.BaseAddress = new Uri("https://mapas.florestal.gov.br/");
+    h.Timeout = TimeSpan.FromSeconds(30);
+    h.DefaultRequestHeaders.UserAgent.ParseAdd("CARta/0.1");
+});
 builder.Services.AddTransient<Avaliador>();
 builder.Services.AddTransient<Documento>();
 

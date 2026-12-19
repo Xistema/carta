@@ -142,6 +142,72 @@ public sealed class FonteInpe(HttpClient http)
     }
 }
 
+/// <summary>Cadastro Nacional de Florestas Públicas (CNFP, Serviço Florestal Brasileiro) no ArcGIS do SFB (mapas.florestal.gov.br).
+/// Só as florestas tipo B (sem destinação: campo tipo = 'TIPO B', protecao = 'SEM DESTINACAO'); as tipo A (já destinadas) não entram.</summary>
+public sealed class FonteCnfp(HttpClient http)
+{
+    public const string Nome = "SFB — Cadastro Nacional de Florestas Públicas, tipo B (mapas.florestal.gov.br)";
+    public const string Link = "https://www.gov.br/florestal/pt-br/assuntos/cadastro-nacional-de-florestas-publicas";
+    /// <summary>Máximo de florestas por consulta; se o imóvel cruzar mais, a ficha avisa.</summary>
+    public const int Limite = 500;
+    // item público "Cadastro Nacional de Florestas Públicas_Atualização 2024_Retificado" (conferido em 19/12/2026: 20.829 feições, 3.003 tipo B)
+    const string Servico = "server/rest/services/Hosted/Cadastro_Nacional_de_Florestas_P%C3%BAblicas_Atualiza%C3%A7%C3%A3o_2024_Retificado/FeatureServer/0";
+    public const string Campos = "fid,nome,codigo,categoria,classe,uf,municipio,bioma,anocriacao,area_ha,tipo";
+
+    string? _dataBase;
+
+    /// <summary>Florestas tipo B que cruzam o polígono (GeoJSON em WGS84) e se a lista foi cortada em <see cref="Limite"/>.</summary>
+    public async Task<(JsonArray Feicoes, bool Truncado)> QueCruzam(JsonNode geometria, CancellationToken ct)
+    {
+        var aneis = new JsonArray();
+        foreach (var poligono in geometria["type"]!.GetValue<string>() == "Polygon"
+                     ? new JsonArray(geometria["coordinates"]!.DeepClone())
+                     : geometria["coordinates"]!.AsArray())
+            foreach (var anel in poligono!.AsArray())
+                aneis.Add(anel!.DeepClone());
+        var esri = new JsonObject { ["rings"] = aneis, ["spatialReference"] = new JsonObject { ["wkid"] = 4326 } };
+        using var resp = await http.PostAsync(Servico + "/query", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["where"] = "tipo='TIPO B'",
+            ["geometry"] = esri.ToJsonString(),
+            ["geometryType"] = "esriGeometryPolygon",
+            ["inSR"] = "4326",
+            ["spatialRel"] = "esriSpatialRelIntersects",
+            ["outFields"] = Campos,
+            ["returnGeometry"] = "true",
+            ["outSR"] = "4326",
+            ["resultRecordCount"] = Limite.ToString(),
+            ["f"] = "geojson",
+        }), ct);
+        resp.EnsureSuccessStatusCode();
+        var corpo = await resp.Content.ReadAsStringAsync(ct);
+        if (!corpo.TrimStart().StartsWith('{'))
+            throw new FonteForaException("SFB respondeu algo que não é JSON no CNFP");
+        var no = JsonNode.Parse(corpo)!;
+        if (no["error"] is { } erro)
+            throw new FonteForaException($"SFB: {erro["message"]}");
+        var truncado = no["exceededTransferLimit"] is JsonValue v && v.TryGetValue<bool>(out var b) && b
+                       || no["properties"]?["exceededTransferLimit"] is JsonValue v2 && v2.TryGetValue<bool>(out var b2) && b2;
+        return (no["features"]!.AsArray(), truncado);
+    }
+
+    /// <summary>Data da última edição da camada (a base do CNFP não traz data por feição). Guardada em memória.</summary>
+    public async Task<string?> DataBase(CancellationToken ct)
+    {
+        if (_dataBase is not null) return _dataBase;
+        try
+        {
+            using var resp = await http.GetAsync(Servico + "?f=json", ct);
+            resp.EnsureSuccessStatusCode();
+            var ms = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct))!["editingInfo"]?["lastEditDate"];
+            if (ms is JsonValue v && v.TryGetValue<long>(out var t))
+                _dataBase = DateTimeOffset.FromUnixTimeMilliseconds(t).ToOffset(TimeSpan.FromHours(-3)).ToString("yyyy-MM-dd");
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException) { }
+        return _dataBase;
+    }
+}
+
 public readonly record struct Caixa(double X1, double Y1, double X2, double Y2)
 {
     public override string ToString() => string.Create(CultureInfo.InvariantCulture, $"{X1},{Y1},{X2},{Y2},'EPSG:4326'");

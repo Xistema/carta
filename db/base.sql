@@ -39,6 +39,15 @@ create table if not exists carta.deter (
 );
 create index if not exists deter_geom on carta.deter using gist (geom);
 
+-- florestas públicas tipo B (CNFP, SFB) já vistas, por "cnfp:fid"
+create table if not exists carta.cnfp (
+    chave        text primary key,
+    atributos    jsonb not null,
+    geom         geometry(MultiPolygon, 4326),
+    buscado_em   timestamptz not null default now()
+);
+create index if not exists cnfp_geom on carta.cnfp using gist (geom);
+
 -- ficha pronta (resposta da API), guardada por 24 h
 create table if not exists carta.ficha (
     cod_imovel   text primary key,

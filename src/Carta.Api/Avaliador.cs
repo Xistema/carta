@@ -16,7 +16,7 @@ public sealed record Ficha(
     string Resultado, string Resumo, IReadOnlyList<Checagem> Checagens, IReadOnlyList<string> NaoVerificados,
     string Referencia, DateTimeOffset ConsultadoEm);
 
-public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama ibama, FonteInpe inpe, ILogger<Avaliador> log)
+public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama ibama, FonteInpe inpe, FonteCnfp cnfp, ILogger<Avaliador> log)
 {
     static readonly System.Globalization.CultureInfo Br = new("pt-BR");
     public static readonly TimeSpan Validade = TimeSpan.FromHours(24);
@@ -62,8 +62,7 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
                 null, null, "impede", dataCar, ct),
             await ChecarSobreposicao(cod, p, geom, "sobreposicao_terras_da_uniao", "terras_uniao", "Terras da União (glebas públicas federais)",
                 null, null, "conferir", dataCar, ct),
-            new("florestas_publicas", "Floresta Pública Não Destinada (tipo B)", "sem_dado",
-                "Cadastro Nacional de Florestas Públicas (SFB) ainda não carregado no CARta.", "SFB — CNFP", "https://www.gov.br/florestal/", null),
+            await ChecarFlorestaPublica(cod, geom, ct),
             await prodes,
             await deter,
             new("trabalho_escravo", "Cadastro de empregadores (trabalho análogo ao de escravo)", "sem_dado",
@@ -223,6 +222,73 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
             + (achados.Count > mostrar ? $" Lista dos {mostrar} mais recentes." : "")
             + (truncado ? $" A consulta passou de {FonteInpe.Limite} feições e foi cortada: pode haver mais." : "");
         return new(codigo, titulo, "conferir", detalhe, fonte, FonteInpe.Link, recentes[0].Ordem is { Length: > 0 } d ? d : hoje, evid);
+    }
+
+    /// <summary>Floresta pública tipo B (não destinada) do CNFP que cruza o imóvel. Qualquer cruzamento vira "conferir" (MCR 2-9);
+    /// florestas tipo A (destinadas) não entram.</summary>
+    async Task<Checagem> ChecarFlorestaPublica(string cod, JsonNode? geom, CancellationToken ct)
+    {
+        const string titulo = "Floresta Pública Não Destinada (tipo B)";
+        Checagem SemDado(string motivo) => new("florestas_publicas", titulo, "sem_dado", motivo, FonteCnfp.Nome, FonteCnfp.Link, null);
+        if (geom is null) return SemDado("Sem geometria do imóvel para cruzar com o Cadastro Nacional de Florestas Públicas.");
+
+        JsonArray feicoes; bool truncado;
+        try { (feicoes, truncado) = await cnfp.QueCruzam(geom, ct); }
+        catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException or JsonException)
+        {
+            log.LogWarning(e, "SFB fora ao consultar o CNFP de {Cod}", cod);
+            return SemDado("Base do Serviço Florestal Brasileiro (CNFP) indisponível agora.");
+        }
+
+        var dataBase = await cnfp.DataBase(ct) ?? DateTimeOffset.Now.ToString("yyyy-MM-dd");
+        var achados = new List<(decimal Ha, JsonObject Ev)>();
+        var chaves = new List<string>();
+        foreach (var f in feicoes)
+        {
+            var a = f!["properties"]!.AsObject();
+            if (Texto(a, "tipo") != "TIPO B") continue; // a consulta já filtra; a conferência é de segurança
+            var chave = "cnfp:" + Texto(a, "fid");
+            var inter = await GuardarInpeEIntersectar("cnfp", cod, chave, a, f["geometry"], ct);
+            if (inter <= 0.0001m) continue; // só encosta na divisa
+            chaves.Add(chave);
+            achados.Add((inter, new JsonObject
+            {
+                ["nome"] = Texto(a, "nome"),
+                ["codigo"] = Texto(a, "codigo"),
+                ["categoria"] = Texto(a, "categoria"),
+                ["uf"] = Texto(a, "uf"),
+                ["municipio"] = Texto(a, "municipio"),
+                ["areaFlorestaHa"] = Numero(a, "area_ha"),
+                ["sobreposicaoHa"] = inter,
+            }));
+        }
+        if (achados.Count == 0)
+            return new("florestas_publicas", titulo, truncado ? "conferir" : "passa",
+                truncado ? $"A consulta ao CNFP passou de {FonteCnfp.Limite} florestas e foi cortada; sem cruzamento nas lidas. A conferir no MCR 2-9."
+                         : "Nenhuma floresta pública tipo B (sem destinação) cruza o imóvel.",
+                FonteCnfp.Nome, FonteCnfp.Link, dataBase);
+
+        // as florestas do CNFP podem se sobrepor entre si: o total é a área da união, não a soma
+        var total = await AreaUniao(cod, chaves, ct);
+        var maiores = achados.OrderByDescending(x => x.Ha).ToList();
+        var evid = new JsonArray();
+        foreach (var x in maiores.Take(50)) evid.Add(x.Ev);
+        var nomes = string.Join(", ", maiores.Take(3).Select(x => x.Ev["nome"]?.ToString()).Where(n => n is not null).Distinct());
+        var detalhe = $"{achados.Count} floresta(s) pública(s) tipo B sobre {total.ToString("0.##", Br)} ha do imóvel ({nomes}"
+            + (achados.Count > 3 ? ", ..." : "") + "). Floresta pública sem destinação: a conferir no MCR 2-9."
+            + (truncado ? $" A consulta passou de {FonteCnfp.Limite} florestas e foi cortada: pode haver mais." : "");
+        return new("florestas_publicas", titulo, "conferir", detalhe, FonteCnfp.Nome, FonteCnfp.Link, dataBase, evid);
+    }
+
+    async Task<decimal> AreaUniao(string cod, List<string> chaves, CancellationToken ct)
+    {
+        await using var cmd = banco.CreateCommand("""
+            select coalesce(round((st_area(st_intersection(i.geom, (select st_union(c.geom) from carta.cnfp c where c.chave = any($2)))::geography) / 10000)::numeric, 4), 0)
+              from carta.imovel i where i.cod_imovel = $1
+            """);
+        cmd.Parameters.AddWithValue(cod);
+        cmd.Parameters.AddWithValue(chaves.ToArray());
+        return await cmd.ExecuteScalarAsync(ct) is decimal d ? d : 0;
     }
 
     async Task<Checagem> ChecarSobreposicao(string cod, JsonObject p, JsonNode? geom, string campo, string codigo, string titulo,

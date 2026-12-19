@@ -18,7 +18,9 @@ Protótipo. O resultado **não substitui** a análise da instituição financeir
 | Desmatamento anual (interseção geométrica, com ano e hectares sobrepostos) | INPE, PRODES (TerraBrasilis, WFS `geoserver/ows`; `yearly_deforestation` de cada bioma) | conferir ("a conferir no MCR 2-9"; não decide vedação) |
 | Alertas de desmatamento (data, classe e hectares sobrepostos) | INPE, DETER (TerraBrasilis; `deter-amz:deter_amz` e `deter-cerrado-nb:deter_cerrado`) | conferir; só Amazônia e Cerrado, nos outros biomas **sem dado** |
 | Cadastro de empregadores (trabalho análogo ao de escravo, "lista suja") | MTE, lista oficial em gov.br carregada em `carta.mte_empregador` | impede se o CPF/CNPJ consta (CNPJ também pela raiz, com aviso); passa citando a versão da lista; sem dado se a lista não foi carregada ou se a consulta é só pelo CAR (a base do CAR não informa o titular) |
-| Floresta pública não destinada | SFB | ainda **sem dado** |
+| Floresta pública não destinada (tipo B) | SFB, Cadastro Nacional de Florestas Públicas (ArcGIS `mapas.florestal.gov.br`, item "CNFP Atualização 2024 Retificado", camada com `tipo = 'TIPO B'`, ou seja `protecao = 'SEM DESTINACAO'`) | conferir ("a conferir no MCR 2-9", com nome, código, categoria e hectares sobrepostos); sem cruzamento passa; base fora do ar = sem dado. Floresta tipo A (já destinada) não entra |
+
+CNFP: a consulta manda o polígono do imóvel ao ArcGIS do SFB (no máximo 500 florestas por consulta; se passar, a ficha avisa), a interseção exata é feita no PostGIS (`carta.cnfp`) e o total sobreposto é a área da união (as florestas do cadastro podem se sobrepor entre si). A data da base é a da última edição da camada (a base não traz data por feição). Não há carga: a fonte é consultada ao vivo.
 
 PRODES e DETER: a camada vem do bioma informado pelo SICAR; busca por caixa (BBOX) do imóvel, no máximo 2000 feições por consulta (se passar, a ficha avisa), e a interseção exata é feita no PostGIS (`carta.prodes`, `carta.deter`). Sem cruzamento = passa; base do INPE fora do ar = sem dado. A ficha lista as 50 ocorrências mais recentes.
 

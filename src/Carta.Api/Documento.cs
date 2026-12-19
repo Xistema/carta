@@ -27,7 +27,8 @@ public sealed class Documento(FonteIbama ibama, NpgsqlDataSource banco)
 
     public async Task<object> Consultar(string doc, CancellationToken ct)
     {
-        var embargos = await ibama.DoDocumento(doc, ct);
+        var carga = await Bases.Vigente(banco, "ibama", ct);
+        var embargos = carga is not null ? await Bases.IbamaDoDocumento(banco, doc, ct) : await ibama.DoDocumento(doc, ct);
         var lista = embargos.Select(e =>
         {
             var a = e!["properties"]!.AsObject();
@@ -52,7 +53,8 @@ public sealed class Documento(FonteIbama ibama, NpgsqlDataSource banco)
                     codigo = "embargo_ibama", titulo = "Embargos do IBAMA em nome do documento",
                     resultado = lista.Count > 0 ? "impede" : "passa",
                     detalhe = lista.Count > 0 ? $"{lista.Count} embargo(s) em nome do documento." : "Nenhum embargo do IBAMA em nome do documento.",
-                    fonte = FonteIbama.Nome, link = FonteIbama.Link, dataBase = DateTimeOffset.Now.ToString("yyyy-MM-dd"),
+                    fonte = FonteIbama.Nome, link = FonteIbama.Link,
+                    dataBase = carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"),
                     evidencias = lista,
                 },
                 await FonteMte.Checar(banco, doc, ct),

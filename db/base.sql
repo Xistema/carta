@@ -94,3 +94,29 @@ create table if not exists carta.mte_empregador (
 );
 create index if not exists mte_empregador_documento on carta.mte_empregador (documento);
 create index if not exists mte_empregador_raiz on carta.mte_empregador (left(documento, 8)) where length(documento) = 14;
+
+-- bases nacionais baixadas inteiras pelo agendador (`carregar-ibama`, `carregar-cnfp`): a ficha consulta aqui e só vai à fonte
+-- se a carga estiver velha. Cada carga troca tudo numa transação (quem consulta durante a carga vê a versão anterior).
+create table if not exists carta.carga (
+    base          text primary key,           -- 'ibama', 'cnfp'
+    registros     int not null,
+    versao        date,                       -- data da base pela fonte (IBAMA: última alteração publicada)
+    carregado_em  timestamptz not null default now()
+);
+
+create table if not exists carta.ibama_base (
+    objectid     bigint primary key,
+    tad          text not null,               -- num_tad-serie_tad
+    documento    text,                        -- cpf_cnpj_embargado (só dígitos)
+    atributos    jsonb not null,
+    geom         geometry(MultiPolygon, 4326)
+);
+create index if not exists ibama_base_geom on carta.ibama_base using gist (geom);
+create index if not exists ibama_base_documento on carta.ibama_base (documento);
+
+create table if not exists carta.cnfp_base (
+    fid          bigint primary key,
+    atributos    jsonb not null,
+    geom         geometry(MultiPolygon, 4326)
+);
+create index if not exists cnfp_base_geom on carta.cnfp_base using gist (geom);

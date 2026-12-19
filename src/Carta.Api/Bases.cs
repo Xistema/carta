@@ -1,0 +1,162 @@
+using System.Text.Json.Nodes;
+using Npgsql;
+
+namespace Carta.Api;
+
+/// <summary>Bases nacionais guardadas inteiras no PostGIS (IBAMA e CNFP tipo B). A carga baixa tudo em páginas do ArcGIS e troca o
+/// conteúdo numa transação; as consultas devolvem GeoJSON no mesmo formato da fonte, para o avaliador tratar igual.</summary>
+public static class Bases
+{
+    /// <summary>Até quando a carga vale; passado isso a ficha volta a consultar a fonte.</summary>
+    public static readonly Dictionary<string, TimeSpan> Validade = new()
+    {
+        ["ibama"] = TimeSpan.FromDays(3),
+        ["cnfp"] = TimeSpan.FromDays(15),
+    };
+
+    public sealed record Carga(int Registros, DateOnly? Versao, DateTimeOffset CarregadoEm);
+
+    /// <summary>Carga vigente da base, ou null se nunca carregada ou vencida.</summary>
+    public static async Task<Carga?> Vigente(NpgsqlDataSource banco, string base_, CancellationToken ct)
+    {
+        await using var cmd = banco.CreateCommand("select registros, versao, carregado_em from carta.carga where base = $1");
+        cmd.Parameters.AddWithValue(base_);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return null;
+        var c = new Carga(r.GetInt32(0), r.IsDBNull(1) ? null : DateOnly.FromDateTime(r.GetDateTime(1)),
+            new DateTimeOffset(r.GetDateTime(2)));
+        return DateTimeOffset.Now - c.CarregadoEm <= Validade[base_] ? c : null;
+    }
+
+    /// <summary>Data a mostrar na ficha: a versão da fonte, se houver; senão o dia da carga.</summary>
+    public static string DataBase(Carga c) => (c.Versao ?? DateOnly.FromDateTime(c.CarregadoEm.LocalDateTime)).ToString("yyyy-MM-dd");
+
+    // ---------- carga ----------
+
+    const string IbamaServico = "https://pamgia.ibama.gov.br/server/rest/services/01_Publicacoes_Bases/adm_embargos_ibama_a/FeatureServer/0/query";
+    const string CnfpServico = "https://mapas.florestal.gov.br/server/rest/services/Hosted/Cadastro_Nacional_de_Florestas_P%C3%BAblicas_Atualiza%C3%A7%C3%A3o_2024_Retificado/FeatureServer/0/query";
+
+    public static Task<(int, DateOnly?)> CarregarIbama(NpgsqlDataSource banco, HttpClient http, CancellationToken ct) =>
+        Carregar(banco, http, "ibama", IbamaServico, "1=1", "objectid," + FonteIbama.Campos, "objectid", 1000, """
+            insert into carta.ibama_base (objectid, tad, documento, atributos, geom)
+            select (f->'properties'->>'objectid')::bigint,
+                   (f->'properties'->>'num_tad') || coalesce('-' || nullif(f->'properties'->>'serie_tad', ''), ''),
+                   nullif(f->'properties'->>'cpf_cnpj_embargado', ''),
+                   (f->'properties') - 'objectid',
+                   case when f->'geometry' is null or f->>'geometry' = 'null' then null
+                        else st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson(f->>'geometry'), 4326)), 3)) end
+              from jsonb_array_elements($1::jsonb->'features') f
+            on conflict (objectid) do nothing
+            """, "delete from carta.ibama_base",
+            // versão = última alteração publicada (dat_ult_alteracao já convertida para aaaa-mm-dd)
+            "select max((atributos->>'dat_ult_alteracao')::date) from carta.ibama_base", ct);
+
+    public static Task<(int, DateOnly?)> CarregarCnfp(NpgsqlDataSource banco, HttpClient http, CancellationToken ct) =>
+        Carregar(banco, http, "cnfp", CnfpServico, "tipo='TIPO B'", FonteCnfp.Campos, "fid", 100, """
+            insert into carta.cnfp_base (fid, atributos, geom)
+            select (f->'properties'->>'fid')::bigint, f->'properties',
+                   case when f->'geometry' is null or f->>'geometry' = 'null' then null
+                        else st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson(f->>'geometry'), 4326)), 3)) end
+              from jsonb_array_elements($1::jsonb->'features') f
+            on conflict (fid) do nothing
+            """, "delete from carta.cnfp_base", null, ct);
+
+    /// <summary>Baixa a camada inteira em páginas (ordenada pela chave) e troca o conteúdo da tabela numa transação. Aborta e mantém
+    /// a carga anterior se vier menos de 98% do total que a fonte anuncia.</summary>
+    static async Task<(int, DateOnly?)> Carregar(NpgsqlDataSource banco, HttpClient http, string nome, string servico, string where,
+        string campos, string ordem, int pagina, string inserir, string apagar, string? sqlVersao, CancellationToken ct)
+    {
+        var total = (await Consultar(http, servico, new() { ["where"] = where, ["returnCountOnly"] = "true", ["f"] = "json" }, ct))["count"]!
+            .GetValue<int>();
+        await using var con = await banco.OpenConnectionAsync(ct);
+        await using var tx = await con.BeginTransactionAsync(ct);
+        await using (var del = new NpgsqlCommand(apagar, con, tx)) await del.ExecuteNonQueryAsync(ct);
+        var lidos = 0;
+        for (var offset = 0; ; )
+        {
+            var no = await Consultar(http, servico, new()
+            {
+                ["where"] = where, ["outFields"] = campos, ["returnGeometry"] = "true", ["outSR"] = "4326", ["f"] = "geojson",
+                ["orderByFields"] = ordem, ["resultOffset"] = offset.ToString(), ["resultRecordCount"] = pagina.ToString(),
+            }, ct);
+            var feicoes = no["features"]!.AsArray();
+            if (feicoes.Count == 0) break;
+            foreach (var f in feicoes) FonteIbama.ConverterDatas(f!["properties"]!.AsObject());
+            await using (var ins = new NpgsqlCommand(inserir, con, tx) { CommandTimeout = 300 })
+            {
+                ins.Parameters.AddWithValue(no.ToJsonString());
+                await ins.ExecuteNonQueryAsync(ct);
+            }
+            lidos += feicoes.Count;
+            offset += feicoes.Count; // a fonte pode devolver menos que a página pedida: só para na página vazia
+        }
+        if (lidos < total * 0.98)
+            throw new InvalidOperationException($"{nome}: vieram {lidos} de {total} registros; carga abortada, base anterior mantida.");
+        DateOnly? versao = null;
+        if (sqlVersao is not null)
+            await using (var v = new NpgsqlCommand(sqlVersao, con, tx))
+                versao = await v.ExecuteScalarAsync(ct) switch { DateOnly d => d, DateTime dt => DateOnly.FromDateTime(dt), _ => null };
+        await using (var reg = new NpgsqlCommand("""
+            insert into carta.carga (base, registros, versao, carregado_em) values ($1, $2, $3, now())
+            on conflict (base) do update set registros = excluded.registros, versao = excluded.versao, carregado_em = now()
+            """, con, tx))
+        {
+            reg.Parameters.AddWithValue(nome);
+            reg.Parameters.AddWithValue(lidos);
+            reg.Parameters.AddWithValue(versao is { } x ? x : DBNull.Value);
+            await reg.ExecuteNonQueryAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        return (lidos, versao);
+    }
+
+    static async Task<JsonNode> Consultar(HttpClient http, string servico, Dictionary<string, string> p, CancellationToken ct)
+    {
+        for (var tentativa = 1; ; tentativa++)
+        {
+            try
+            {
+                using var resp = await http.PostAsync(servico, new FormUrlEncodedContent(p), ct);
+                resp.EnsureSuccessStatusCode();
+                var corpo = await resp.Content.ReadAsStringAsync(ct);
+                var no = JsonNode.Parse(corpo)!;
+                if (no["error"] is { } erro) throw new FonteForaException(erro["message"]?.ToString() ?? "erro na fonte");
+                return no;
+            }
+            catch (Exception) when (tentativa < 4 && !ct.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5 * tentativa), ct);
+            }
+        }
+    }
+
+    // ---------- consulta ----------
+
+    /// <summary>Feições (GeoJSON) da base local cuja geometria cruza o imóvel guardado.</summary>
+    public static async Task<JsonArray> QueCruzamImovel(NpgsqlDataSource banco, string tabela, string cod, CancellationToken ct)
+    {
+        // o nome da tabela vem só de constantes do código (ibama_base, cnfp_base)
+        await using var cmd = banco.CreateCommand($"""
+            select json_build_object('type', 'Feature', 'properties', b.atributos, 'geometry', st_asgeojson(b.geom)::json)::text
+              from carta.imovel i join carta.{tabela} b on st_intersects(b.geom, i.geom)
+             where i.cod_imovel = $1
+            """);
+        cmd.Parameters.AddWithValue(cod);
+        var res = new JsonArray();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct)) res.Add(JsonNode.Parse(r.GetString(0)));
+        return res;
+    }
+
+    /// <summary>Embargos da base local em nome do documento (sem geometria).</summary>
+    public static async Task<JsonArray> IbamaDoDocumento(NpgsqlDataSource banco, string doc, CancellationToken ct)
+    {
+        await using var cmd = banco.CreateCommand(
+            "select json_build_object('type', 'Feature', 'properties', atributos)::text from carta.ibama_base where documento = $1");
+        cmd.Parameters.AddWithValue(doc);
+        var res = new JsonArray();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct)) res.Add(JsonNode.Parse(r.GetString(0)));
+        return res;
+    }
+}

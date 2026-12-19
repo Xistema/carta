@@ -48,6 +48,22 @@ if (args.Contains("carregar-mte"))
     return;
 }
 
+// carga das bases nacionais (agendador): ... -- carregar-ibama | carregar-cnfp
+if (args.FirstOrDefault(a => a is "carregar-ibama" or "carregar-cnfp") is { } comando)
+{
+    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(180) };
+    http.DefaultRequestHeaders.UserAgent.ParseAdd("CARta/0.1");
+    var banco = NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Carta")
+        ?? "Host=/var/run/postgresql;Database=carta;Username=carta");
+    var inicio = DateTime.Now;
+    var (n, versao) = comando == "carregar-ibama"
+        ? await Bases.CarregarIbama(banco, http, CancellationToken.None)
+        : await Bases.CarregarCnfp(banco, http, CancellationToken.None);
+    Console.WriteLine($"{comando}: {n} registros em {(DateTime.Now - inicio).TotalSeconds:0} s"
+        + (versao is { } v ? $" (última alteração na fonte: {v:dd/MM/yyyy})." : "."));
+    return;
+}
+
 var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();

@@ -1,0 +1,8 @@
+[Unit]
+Description=CARta: carga diaria dos embargos do IBAMA
+[Timer]
+OnCalendar=*-*-* 04:40
+RandomizedDelaySec=15m
+Persistent=true
+[Install]
+WantedBy=timers.target

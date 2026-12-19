@@ -111,7 +111,8 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
                 $"Sem geometria do imóvel; o CAR aponta {segundoCar:0.####} ha embargados.", FonteCar.Nome, FonteCar.Link, null);
 
         JsonArray embargos;
-        try { embargos = await ibama.QueCruzam(geom, ct); }
+        var carga = await Bases.Vigente(banco, "ibama", ct);
+        try { embargos = carga is not null ? await Bases.QueCruzamImovel(banco, "ibama_base", cod, ct) : await ibama.QueCruzam(geom, ct); }
         catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
         {
             log.LogWarning(e, "IBAMA fora ao consultar {Cod}", cod);
@@ -147,10 +148,10 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
         }
         return evid.Count == 0
             ? new("embargo_ibama", titulo, "passa", "Nenhum embargo do IBAMA cruza o imóvel.", FonteIbama.Nome, FonteIbama.Link,
-                DateTimeOffset.Now.ToString("yyyy-MM-dd"))
+                carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"))
             : new("embargo_ibama", titulo, "impede",
                 $"{evid.Count} embargo(s) do IBAMA sobre {total.ToString("0.##", Br)} ha do imóvel.", FonteIbama.Nome, FonteIbama.Link,
-                maisRecente, evid);
+                carga is not null ? Bases.DataBase(carga) : maisRecente, evid);
     }
 
     /// <summary>PRODES ou DETER: feições do INPE que cruzam o imóvel, com a sobreposição calculada no PostGIS.
@@ -232,15 +233,21 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
         Checagem SemDado(string motivo) => new("florestas_publicas", titulo, "sem_dado", motivo, FonteCnfp.Nome, FonteCnfp.Link, null);
         if (geom is null) return SemDado("Sem geometria do imóvel para cruzar com o Cadastro Nacional de Florestas Públicas.");
 
-        JsonArray feicoes; bool truncado;
-        try { (feicoes, truncado) = await cnfp.QueCruzam(geom, ct); }
+        JsonArray feicoes; bool truncado = false;
+        var carga = await Bases.Vigente(banco, "cnfp", ct);
+        try
+        {
+            if (carga is not null) feicoes = await Bases.QueCruzamImovel(banco, "cnfp_base", cod, ct);
+            else (feicoes, truncado) = await cnfp.QueCruzam(geom, ct);
+        }
         catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException or JsonException)
         {
             log.LogWarning(e, "SFB fora ao consultar o CNFP de {Cod}", cod);
             return SemDado("Base do Serviço Florestal Brasileiro (CNFP) indisponível agora.");
         }
 
-        var dataBase = DateTimeOffset.Now.ToString("yyyy-MM-dd"); // data da consulta; a edição do cadastro vai no nome da fonte
+        // data da carga (ou da consulta à fonte); a edição do cadastro vai no nome da fonte
+        var dataBase = carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd");
         var achados = new List<(decimal Ha, JsonObject Ev)>();
         var chaves = new List<string>();
         foreach (var f in feicoes)

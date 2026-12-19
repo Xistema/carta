@@ -57,6 +57,15 @@ Cadastro de empregadores do MTE (carga inicial e a cada atualização da lista, 
 dotnet run --project src/Carta.Api --no-launch-profile -- carregar-mte
 ```
 
+Bases nacionais guardadas no PostGIS (a ficha consulta a cópia local e só vai à fonte se a carga tiver vencido: IBAMA 3 dias, CNFP 15 dias). Cada comando baixa a camada inteira em páginas do ArcGIS e troca o conteúdo numa transação; se vier menos de 98% do total anunciado, aborta e mantém a carga anterior:
+
+```bash
+dotnet run --project src/Carta.Api --no-launch-profile -- carregar-ibama   # embargos do IBAMA (PAMGIA), ~92 mil áreas; diário
+dotnet run --project src/Carta.Api --no-launch-profile -- carregar-cnfp    # florestas públicas tipo B (SFB), ~3 mil; semanal
+```
+
+CAR, PRODES e DETER continuam sob demanda (por imóvel, com cache): as bases nacionais são grandes demais para a cópia inteira no MVP.
+
 Criar uma chave: gere um valor aleatório e grave o SHA-256 em hexadecimal:
 
 ```sql

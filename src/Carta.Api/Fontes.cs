@@ -85,14 +85,16 @@ public sealed class FonteIbama(HttpClient http)
         if (no["error"] is { } erro)
             throw new FonteForaException($"IBAMA: {erro["message"]}");
         var feicoes = no["features"]!.AsArray();
-        foreach (var f in feicoes)
-        {
-            var a = f!["properties"]!.AsObject();
-            foreach (var k in a.Select(x => x.Key).Where(k => k.StartsWith("dat_")).ToList())
-                if (a[k] is JsonValue v && v.TryGetValue<long>(out var ms))
-                    a[k] = DateTimeOffset.FromUnixTimeMilliseconds(ms).ToOffset(TimeSpan.FromHours(-3)).ToString("yyyy-MM-dd");
-        }
+        foreach (var f in feicoes) ConverterDatas(f!["properties"]!.AsObject());
         return feicoes;
+    }
+
+    /// <summary>O ArcGIS publica datas (campos dat_*) em milissegundos; vira aaaa-mm-dd no fuso de Brasília.</summary>
+    public static void ConverterDatas(JsonObject a)
+    {
+        foreach (var k in a.Select(x => x.Key).Where(k => k.StartsWith("dat_")).ToList())
+            if (a[k] is JsonValue v && v.TryGetValue<long>(out var ms))
+                a[k] = DateTimeOffset.FromUnixTimeMilliseconds(ms).ToOffset(TimeSpan.FromHours(-3)).ToString("yyyy-MM-dd");
     }
 }
 

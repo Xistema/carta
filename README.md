@@ -73,6 +73,8 @@ Criar uma chave: gere um valor aleatório e grave o SHA-256 em hexadecimal:
 ```sql
 insert into carta.chave (nome, hash, finalidade)
 values ('minha-chave', encode(sha256('VALOR'::bytea), 'hex'), 'teste');
+-- chave para terceiros: com validade
+-- update carta.chave set expira_em = '2027-06-30 23:59-03' where nome = 'minha-chave';
 ```
 
 ## Licença

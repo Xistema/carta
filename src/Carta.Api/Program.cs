@@ -83,7 +83,7 @@ v1.AddEndpointFilter(async (ctx, next) =>
     if (string.IsNullOrEmpty(chave)) return Results.Json(new { erro = "Informe a chave no cabeçalho X-Api-Key." }, statusCode: 401);
     var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(chave)));
     var banco = http.RequestServices.GetRequiredService<NpgsqlDataSource>();
-    await using var cmd = banco.CreateCommand("select id from carta.chave where hash = $1 and ativa");
+    await using var cmd = banco.CreateCommand("select id from carta.chave where hash = $1 and ativa and (expira_em is null or expira_em > now())");
     cmd.Parameters.AddWithValue(hash);
     if (await cmd.ExecuteScalarAsync() is not int id) return Results.Json(new { erro = "Chave inválida." }, statusCode: 401);
     http.Items["chave_id"] = id;

@@ -64,6 +64,8 @@ create table if not exists carta.chave (
     ativa        boolean not null default true,
     criada_em    timestamptz not null default now()
 );
+-- validade opcional (chave entregue a terceiros, como a dos avaliadores do InovaCAR); sem data = não expira
+alter table carta.chave add column if not exists expira_em timestamptz;
 
 -- registro de consultas (LGPD: quem consultou o quê e quando)
 create table if not exists carta.consulta (

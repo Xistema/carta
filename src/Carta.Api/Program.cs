@@ -146,6 +146,8 @@ static void MapearConsultas(RouteGroupBuilder g)
             var f = await av.Avaliar(c, false, ct);
             if (f is null) return Results.NotFound(new { erro = "Imóvel não encontrado na base pública do CAR." });
             await Registrar(http, banco, "laudo", c, Results.Ok(), 200);
+            // o Cloudflare guarda .pdf em cache por padrão: sem isto, o laudo sai velho mesmo depois de renovar a ficha
+            http.Response.Headers.CacheControl = "no-store";
             return Results.File(Laudo.Gerar(f), "application/pdf", $"laudo-{c}.pdf");
         }
         catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)

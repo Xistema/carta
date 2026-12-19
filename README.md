@@ -24,6 +24,8 @@ CNFP: a consulta manda o polígono do imóvel ao ArcGIS do SFB (no máximo 500 f
 
 PRODES e DETER: a camada vem do bioma informado pelo SICAR; busca por caixa (BBOX) do imóvel, no máximo 2000 feições por consulta (se passar, a ficha avisa), e a interseção exata é feita no PostGIS (`carta.prodes`, `carta.deter`). Sem cruzamento = passa; base do INPE fora do ar = sem dado. A ficha lista as 50 ocorrências mais recentes.
 
+Data de cada checagem ("consulta em" no laudo): o dia em que a fonte foi consultada; nas bases guardadas no PostGIS, o dia em que a cópia foi baixada. A data de cada embargo, imagem do PRODES ou alerta do DETER vai nas evidências. O laudo sai com `Cache-Control: no-store` (o Cloudflare guarda `.pdf` por padrão).
+
 ## API
 
 Chave no cabeçalho `X-Api-Key` (guardada só como hash SHA-256 em `carta.chave`).

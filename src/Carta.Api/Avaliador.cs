@@ -123,7 +123,6 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
 
         var evid = new JsonArray();
         decimal total = 0;
-        string? maisRecente = null;
         foreach (var e in embargos)
         {
             var a = e!["properties"]!.AsObject();
@@ -131,8 +130,6 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
             var inter = await GuardarEmbargoEIntersectar(cod, tad, a, e["geometry"], ct);
             if (inter <= 0.0001m) continue; // só encosta na divisa
             total += inter;
-            var alt = Texto(a, "dat_ult_alteracao");
-            if (alt is not null && string.CompareOrdinal(alt, maisRecente) > 0) maisRecente = alt;
             evid.Add(new JsonObject
             {
                 ["tad"] = tad,
@@ -151,7 +148,7 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
                 carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"))
             : new("embargo_ibama", titulo, "impede",
                 $"{evid.Count} embargo(s) do IBAMA sobre {total.ToString("0.##", Br)} ha do imóvel.", FonteIbama.Nome, FonteIbama.Link,
-                carga is not null ? Bases.DataBase(carga) : maisRecente, evid);
+                carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"), evid);
     }
 
     /// <summary>PRODES ou DETER: feições do INPE que cruzam o imóvel, com a sobreposição calculada no PostGIS.
@@ -222,7 +219,8 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
         var detalhe = sobre + ". A conferir no MCR 2-9."
             + (achados.Count > mostrar ? $" Lista dos {mostrar} mais recentes." : "")
             + (truncado ? $" A consulta passou de {FonteInpe.Limite} feições e foi cortada: pode haver mais." : "");
-        return new(codigo, titulo, "conferir", detalhe, fonte, FonteInpe.Link, recentes[0].Ordem is { Length: > 0 } d ? d : hoje, evid);
+        // a data da ficha é a da consulta ao INPE; a data de cada imagem/alerta vai nas evidências
+        return new(codigo, titulo, "conferir", detalhe, fonte, FonteInpe.Link, hoje, evid);
     }
 
     /// <summary>Floresta pública tipo B (não destinada) do CNFP que cruza o imóvel. Qualquer cruzamento vira "conferir" (MCR 2-9);

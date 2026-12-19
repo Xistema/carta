@@ -28,8 +28,9 @@ public static class Bases
         return DateTimeOffset.Now - c.CarregadoEm <= Validade[base_] ? c : null;
     }
 
-    /// <summary>Data a mostrar na ficha: a versão da fonte, se houver; senão o dia da carga.</summary>
-    public static string DataBase(Carga c) => (c.Versao ?? DateOnly.FromDateTime(c.CarregadoEm.LocalDateTime)).ToString("yyyy-MM-dd");
+    /// <summary>Data a mostrar na ficha ("consulta em"): o dia em que a cópia local foi baixada da fonte. A versão (no IBAMA, a
+    /// alteração mais recente da base) fica só em carta.carga: é a data de um registro, não da consulta.</summary>
+    public static string DataBase(Carga c) => DateOnly.FromDateTime(c.CarregadoEm.LocalDateTime).ToString("yyyy-MM-dd");
 
     // ---------- carga ----------
 

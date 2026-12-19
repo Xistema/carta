@@ -144,7 +144,8 @@ static async Task<IResult> Registrar(HttpContext http, NpgsqlDataSource banco, s
     cmd.Parameters.AddWithValue(tipo);
     cmd.Parameters.AddWithValue(alvo.Length > 80 ? alvo[..80] : alvo);
     cmd.Parameters.AddWithValue(status);
-    cmd.Parameters.AddWithValue((object?)http.Connection.RemoteIpAddress?.ToString() ?? DBNull.Value);
+    cmd.Parameters.AddWithValue((object?)http.Request.Headers["CF-Connecting-IP"].FirstOrDefault()
+        ?? (object?)http.Connection.RemoteIpAddress?.ToString() ?? DBNull.Value);
     await cmd.ExecuteNonQueryAsync();
     return r;
 }

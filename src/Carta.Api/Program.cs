@@ -1,0 +1,144 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using Carta.Api;
+using Npgsql;
+
+// CARta: consulta pontual de conformidade socioambiental de imóvel rural (CAR) para crédito e fiscalização.
+// API com chave (X-Api-Key) em /v1; painel de demonstração em / (rotas /p, sem chave, com limite por IP).
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Carta")
+    ?? "Host=/var/run/postgresql;Database=carta;Username=carta"));
+builder.Services.AddHttpClient<FonteCar>(h =>
+{
+    h.BaseAddress = new Uri("https://consulta.car.gov.br/");
+    h.Timeout = TimeSpan.FromSeconds(20);
+    h.DefaultRequestHeaders.UserAgent.ParseAdd("CARta/0.1");
+});
+builder.Services.AddHttpClient<FonteIbama>(h =>
+{
+    h.BaseAddress = new Uri("https://pamgia.ibama.gov.br/");
+    h.Timeout = TimeSpan.FromSeconds(20);
+    h.DefaultRequestHeaders.UserAgent.ParseAdd("CARta/0.1");
+});
+builder.Services.AddTransient<Avaliador>();
+builder.Services.AddTransient<Documento>();
+
+var app = builder.Build();
+app.UseDefaultFiles();
+app.UseStaticFiles();
+
+app.MapGet("/saude", async (NpgsqlDataSource banco) =>
+{
+    await using var cmd = banco.CreateCommand("select count(*) from carta.imovel");
+    return Results.Ok(new { ok = true, imoveisEmCache = (long)(await cmd.ExecuteScalarAsync())!, versao = "0.1" });
+});
+
+// ---------- API com chave ----------
+var v1 = app.MapGroup("/v1");
+v1.AddEndpointFilter(async (ctx, next) =>
+{
+    var http = ctx.HttpContext;
+    var chave = http.Request.Headers["X-Api-Key"].ToString();
+    if (string.IsNullOrEmpty(chave)) return Results.Json(new { erro = "Informe a chave no cabeçalho X-Api-Key." }, statusCode: 401);
+    var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(chave)));
+    var banco = http.RequestServices.GetRequiredService<NpgsqlDataSource>();
+    await using var cmd = banco.CreateCommand("select id from carta.chave where hash = $1 and ativa");
+    cmd.Parameters.AddWithValue(hash);
+    if (await cmd.ExecuteScalarAsync() is not int id) return Results.Json(new { erro = "Chave inválida." }, statusCode: 401);
+    http.Items["chave_id"] = id;
+    http.Items["origem"] = "api";
+    return await next(ctx);
+});
+MapearConsultas(v1);
+
+// ---------- painel (sem chave, 20 consultas por minuto por IP) ----------
+var limites = new ConcurrentDictionary<string, (DateTime Janela, int N)>();
+var p = app.MapGroup("/p");
+p.AddEndpointFilter(async (ctx, next) =>
+{
+    var ip = ctx.HttpContext.Request.Headers["CF-Connecting-IP"].FirstOrDefault()
+             ?? ctx.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "?";
+    var agora = DateTime.UtcNow;
+    var l = limites.AddOrUpdate(ip, _ => (agora, 1),
+        (_, v) => agora - v.Janela > TimeSpan.FromMinutes(1) ? (agora, 1) : (v.Janela, v.N + 1));
+    if (l.N > 20) return Results.Json(new { erro = "Muitas consultas: aguarde um minuto." }, statusCode: 429);
+    ctx.HttpContext.Items["origem"] = "painel";
+    return await next(ctx);
+});
+MapearConsultas(p);
+
+app.Run();
+
+static void MapearConsultas(RouteGroupBuilder g)
+{
+    g.MapGet("/car/{cod}", async (string cod, bool? renovar, HttpContext http, Avaliador av, NpgsqlDataSource banco, CancellationToken ct) =>
+    {
+        if (Avaliador.Normalizar(cod) is not { } c)
+            return await Registrar(http, banco, "car", cod,
+                Results.BadRequest(new { erro = "Código do CAR inválido (formato UF-1234567-32 caracteres hexadecimais)." }), 400);
+        try
+        {
+            var f = await av.Avaliar(c, renovar == true, ct);
+            return f is null
+                ? await Registrar(http, banco, "car", c, Results.NotFound(new { erro = "Imóvel não encontrado na base pública do CAR." }), 404)
+                : await Registrar(http, banco, "car", c, Results.Json(f, Json.Opcoes), 200);
+        }
+        catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
+        {
+            return await Registrar(http, banco, "car", c, Results.Json(new
+            {
+                erro = "A base pública do CAR não respondeu agora. Tente de novo em alguns minutos.", detalhe = e.Message,
+            }, statusCode: 503), 503);
+        }
+    });
+
+    g.MapGet("/car/{cod}/mapa", async (string cod, Avaliador av, CancellationToken ct) =>
+        Avaliador.Normalizar(cod) is { } c && await av.Mapa(c, ct) is { } gj
+            ? Results.Text(gj, "application/geo+json")
+            : Results.NotFound(new { erro = "Consulte o imóvel antes de pedir o mapa." }));
+
+    g.MapGet("/car/{cod}/laudo.pdf", async (string cod, HttpContext http, Avaliador av, NpgsqlDataSource banco, CancellationToken ct) =>
+    {
+        if (Avaliador.Normalizar(cod) is not { } c) return Results.BadRequest(new { erro = "Código do CAR inválido." });
+        try
+        {
+            var f = await av.Avaliar(c, false, ct);
+            if (f is null) return Results.NotFound(new { erro = "Imóvel não encontrado na base pública do CAR." });
+            await Registrar(http, banco, "laudo", c, Results.Ok(), 200);
+            return Results.File(Laudo.Gerar(f), "application/pdf", $"laudo-{c}.pdf");
+        }
+        catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
+        {
+            return Results.Json(new { erro = "A base pública do CAR não respondeu agora.", detalhe = e.Message }, statusCode: 503);
+        }
+    });
+
+    g.MapGet("/documento/{doc}", async (string doc, HttpContext http, Documento d, NpgsqlDataSource banco, CancellationToken ct) =>
+    {
+        if (Documento.Normalizar(doc) is not { } n)
+            return await Registrar(http, banco, "documento", "invalido", Results.BadRequest(new { erro = "CPF ou CNPJ inválido." }), 400);
+        var alvo = Documento.Mascarar(n)!;
+        try { return await Registrar(http, banco, "documento", alvo, Results.Json(await d.Consultar(n, ct), Json.Opcoes), 200); }
+        catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
+        {
+            return await Registrar(http, banco, "documento", alvo,
+                Results.Json(new { erro = "A base do IBAMA não respondeu agora.", detalhe = e.Message }, statusCode: 503), 503);
+        }
+    });
+}
+
+// registro de consultas (LGPD): CPF vai mascarado
+static async Task<IResult> Registrar(HttpContext http, NpgsqlDataSource banco, string tipo, string alvo, IResult r, int status)
+{
+    await using var cmd = banco.CreateCommand(
+        "insert into carta.consulta (chave_id, origem, alvo_tipo, alvo, status, ip) values ($1, $2, $3, $4, $5, $6)");
+    cmd.Parameters.AddWithValue(http.Items["chave_id"] is int id ? id : DBNull.Value);
+    cmd.Parameters.AddWithValue(http.Items["origem"] as string ?? "api");
+    cmd.Parameters.AddWithValue(tipo);
+    cmd.Parameters.AddWithValue(alvo.Length > 80 ? alvo[..80] : alvo);
+    cmd.Parameters.AddWithValue(status);
+    cmd.Parameters.AddWithValue((object?)http.Connection.RemoteIpAddress?.ToString() ?? DBNull.Value);
+    await cmd.ExecuteNonQueryAsync();
+    return r;
+}

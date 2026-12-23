@@ -84,14 +84,14 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         }
 
         var evid = new JsonArray();
-        decimal total = 0;
+        var tads = new List<string>();
         foreach (var e in embargos)
         {
             var a = e!["properties"]!.AsObject();
             var tad = Texto(a, "num_tad") + (Texto(a, "serie_tad") is { } s ? "-" + s : "");
             var inter = await GuardarEmbargoEIntersectar(cod, tad, a, e["geometry"], ct);
             if (inter <= 0.0001m) continue; // só encosta na divisa
-            total += inter;
+            tads.Add(tad);
             evid.Add(new JsonObject
             {
                 ["tad"] = tad,
@@ -105,6 +105,8 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                 ["sobreposicaoHa"] = inter,
             });
         }
+        // embargos podem se sobrepor entre si: o total é a área da união, não a soma
+        var total = evid.Count == 0 ? 0 : await AreaUniao("embargo_ibama", "num_tad", cod, tads, ct);
         return evid.Count == 0
             ? new("embargo_ibama", titulo, "passa", "Nenhum embargo do IBAMA cruza o imóvel.", FonteIbama.Nome, FonteIbama.Link,
                 carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"))
@@ -139,14 +141,15 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         }
 
         var achados = new List<(string Ordem, JsonObject Ev)>();
-        decimal total = 0, desde2019 = 0;
+        var chaves = new List<string>();
+        var chaves2019 = new List<string>();
         foreach (var f in feicoes)
         {
             var a = f!["properties"]!.AsObject();
             var chave = camada + ":" + Texto(a, prodes ? "uuid" : "gid");
             var inter = await GuardarInpeEIntersectar(prodes ? "prodes" : "deter", cod, chave, a, f["geometry"], ct);
             if (inter <= 0.0001m) continue; // só encosta na divisa
-            total += inter;
+            chaves.Add(chave);
             var data = Texto(a, prodes ? "image_date" : "view_date") ?? "";
             var ev = new JsonObject();
             if (prodes)
@@ -154,7 +157,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                 ev["ano"] = a["year"]?.DeepClone();
                 ev["classe"] = Texto(a, "class_name");
                 ev["dataImagem"] = data;
-                if (a["year"] is JsonValue y && y.TryGetValue<int>(out var ano) && ano >= 2019) desde2019 += inter;
+                if (a["year"] is JsonValue y && y.TryGetValue<int>(out var ano) && ano >= 2019) chaves2019.Add(chave);
             }
             else
             {
@@ -172,6 +175,10 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                          : prodes ? "Nenhum polígono de desmatamento do PRODES cruza o imóvel." : "Nenhum alerta do DETER cruza o imóvel.",
                 fonte, FonteInpe.Link, hoje);
 
+        // as feições podem se sobrepor entre si: os totais são a área da união, não a soma
+        var tabelaInpe = prodes ? "prodes" : "deter";
+        var total = await AreaUniao(tabelaInpe, "chave", cod, chaves, ct);
+        var desde2019 = prodes && chaves2019.Count > 0 ? await AreaUniao(tabelaInpe, "chave", cod, chaves2019, ct) : 0;
         const int mostrar = 50;
         var recentes = achados.OrderByDescending(x => x.Ordem, StringComparer.Ordinal).ToList();
         var evid = new JsonArray();
@@ -236,7 +243,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                 FonteCnfp.Nome, FonteCnfp.Link, dataBase);
 
         // as florestas do CNFP podem se sobrepor entre si: o total é a área da união, não a soma
-        var total = await AreaUniao(cod, chaves, ct);
+        var total = await AreaUniao("cnfp", "chave", cod, chaves, ct);
         var maiores = achados.OrderByDescending(x => x.Ha).ToList();
         var evid = new JsonArray();
         foreach (var x in maiores.Take(50)) evid.Add(x.Ev);
@@ -247,11 +254,13 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         return new("florestas_publicas", titulo, "conferir", detalhe, FonteCnfp.Nome, FonteCnfp.Link, dataBase, evid);
     }
 
-    async Task<decimal> AreaUniao(string cod, List<string> chaves, CancellationToken ct)
+    /// <summary>Hectares do imóvel cobertos pela união das feições guardadas (sem contar duas vezes a área sobreposta).
+    /// Tabela e coluna vêm só de constantes do código, nunca de entrada externa.</summary>
+    internal async Task<decimal> AreaUniao(string tabela, string coluna, string cod, List<string> chaves, CancellationToken ct)
     {
-        await using var cmd = banco.CreateCommand("""
+        await using var cmd = banco.CreateCommand($"""
             select coalesce(round((st_area(st_union(st_intersection(i.geom, c.geom))::geography) / 10000)::numeric, 4), 0)
-              from carta.imovel i, carta.cnfp c where i.cod_imovel = $1 and c.chave = any($2)
+              from carta.imovel i, carta.{tabela} c where i.cod_imovel = $1 and c.{coluna} = any($2)
             """);
         cmd.Parameters.AddWithValue(cod);
         cmd.Parameters.AddWithValue(chaves.ToArray());

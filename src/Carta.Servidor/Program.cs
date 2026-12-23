@@ -212,10 +212,17 @@ static void MapearConsultas(RouteGroupBuilder g, bool comGetDocumento)
     g.MapPost("/documento", async (HttpContext http, Documento d, NpgsqlDataSource banco, CancellationToken ct) =>
     {
         // o corpo legítimo é {"documento":"..."}: 1 KB sobra
-        if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } lim) lim.MaxRequestBodySize = 1024;
+        const int Limite = 1024;
+        if (http.Request.ContentLength > Limite) return Results.Json(new { erro = "Pedido grande demais." }, statusCode: 413);
+        if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } lim) lim.MaxRequestBodySize = Limite;
         PedidoDocumento? pedido = null;
         try { pedido = await http.Request.ReadFromJsonAsync<PedidoDocumento>(ct); }
-        catch (Exception e) when (e is JsonException or InvalidOperationException or BadHttpRequestException) { }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { }
+        // corpo grande demais (413) ou malformado na leitura: responde o código do Kestrel e não registra consulta
+        catch (BadHttpRequestException e)
+        {
+            return Results.Json(new { erro = e.StatusCode == 413 ? "Pedido grande demais." : "Pedido inválido." }, statusCode: e.StatusCode);
+        }
         return await ConsultarDocumento(pedido?.Documento ?? "", http, d, banco, ct);
     });
 

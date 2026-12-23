@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Carta.Servidor;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -40,6 +41,30 @@ public class AreaUniaoTests(Site site)
         cmd.Parameters.AddWithValue(Cod);
         Assert.Equal((decimal)(await cmd.ExecuteScalarAsync())!, uniao);
         Assert.Equal(0m, await av.AreaUniao("embargo_ibama", "num_tad", Cod, [], default));
+    }
+
+    [Fact]
+    public async Task Tad_em_varias_feicoes_guarda_a_uniao_delas()
+    {
+        await Executar("""
+            insert into carta.imovel (cod_imovel, propriedades, geom) values ($1, '{}'::jsonb,
+              st_multi(st_geomfromtext('POLYGON((-55 -10, -54.99 -10, -54.99 -9.99, -55 -9.99, -55 -10))', 4326)))
+            on conflict (cod_imovel) do update set geom = excluded.geom
+            """, Cod);
+        static JsonNode Faixa(double x0, double x1) => JsonNode.Parse(
+            $$"""{"type":"Polygon","coordinates":[[[{{x0}},-10],[{{x1}},-10],[{{x1}},-9.99],[{{x0}},-9.99],[{{x0}},-10]]]}""")!;
+        var av = site.Services.GetRequiredService<Avaliador>();
+
+        // duas feições do mesmo TAD (sobrepostas em 0,002 grau) que juntas cobrem o imóvel inteiro
+        var inter = await av.GuardarEmbargoEIntersectar(Cod, "TESTE-UNIAO-MULTI", new JsonObject(),
+            [Faixa(-55, -54.994), Faixa(-54.996, -54.99)], default);
+        await using var cmd = site.Banco.CreateCommand(
+            "select round((st_area(geom::geography) / 10000)::numeric, 4) from carta.imovel where cod_imovel = $1");
+        cmd.Parameters.AddWithValue(Cod);
+        var imovel = (decimal)(await cmd.ExecuteScalarAsync())!;
+        Assert.Equal(imovel, inter);
+        Assert.Equal(imovel, await av.AreaUniao("embargo_ibama", "num_tad", Cod, ["TESTE-UNIAO-MULTI"], default));
+        Assert.Equal(0m, await av.GuardarEmbargoEIntersectar(Cod, "TESTE-UNIAO-VAZIO", new JsonObject(), [], default));
     }
 
     async Task Executar(string sql, string? cod = null)

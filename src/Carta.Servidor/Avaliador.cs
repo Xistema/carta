@@ -85,11 +85,19 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
 
         var evid = new JsonArray();
         var tads = new List<string>();
+        // um TAD pode vir em várias feições: guarda a união delas sob o TAD, senão a última sobrescreveria as outras
+        var porTad = new List<(string Tad, JsonObject A, List<JsonNode> Geoms)>();
         foreach (var e in embargos)
         {
             var a = e!["properties"]!.AsObject();
             var tad = Texto(a, "num_tad") + (Texto(a, "serie_tad") is { } s ? "-" + s : "");
-            var inter = await GuardarEmbargoEIntersectar(cod, tad, a, e["geometry"], ct);
+            var item = porTad.FindIndex(x => x.Tad == tad);
+            if (item < 0) { porTad.Add((tad, a, [])); item = porTad.Count - 1; }
+            if (e["geometry"] is { } g) porTad[item].Geoms.Add(g);
+        }
+        foreach (var (tad, a, geoms) in porTad)
+        {
+            var inter = await GuardarEmbargoEIntersectar(cod, tad, a, geoms, ct);
             if (inter <= 0.0001m) continue; // só encosta na divisa
             tads.Add(tad);
             evid.Add(new JsonObject
@@ -351,21 +359,28 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         return (decimal?)await cmd.ExecuteScalarAsync(ct);
     }
 
-    async Task<decimal> GuardarEmbargoEIntersectar(string cod, string tad, JsonObject atributos, JsonNode? geom, CancellationToken ct)
+    /// <summary>Guarda o TAD com a união das suas feições e devolve os hectares do imóvel cobertos por ela.</summary>
+    internal async Task<decimal> GuardarEmbargoEIntersectar(string cod, string tad, JsonObject atributos, List<JsonNode> geoms, CancellationToken ct)
     {
-        if (geom is null) return 0;
-        await using (var cmd = banco.CreateCommand("""
-            insert into carta.embargo_ibama (num_tad, atributos, geom)
-            values ($1, $2, st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson($3), 4326)), 3)))
-            on conflict (num_tad) do update set atributos = excluded.atributos, geom = excluded.geom, buscado_em = now()
-            """))
-        {
-            cmd.Parameters.AddWithValue(tad);
-            cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, atributos.ToJsonString());
-            cmd.Parameters.AddWithValue(geom.ToJsonString());
-            await cmd.ExecuteNonQueryAsync(ct);
-        }
-        return await Intersectar(cod, geom, ct);
+        if (geoms.Count == 0) return 0;
+        await using var cmd = banco.CreateCommand("""
+            with g as (
+              select st_multi(st_collectionextract(st_makevalid(st_union(
+                       st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson(x::text), 4326)), 3))), 3)) g
+                from jsonb_array_elements($3::jsonb) x),
+            ins as (
+              insert into carta.embargo_ibama (num_tad, atributos, geom)
+              select $1, $2, g from g
+              on conflict (num_tad) do update set atributos = excluded.atributos, geom = excluded.geom, buscado_em = now()
+            )
+            select coalesce(round((st_area(st_intersection(i.geom, g.g)::geography) / 10000)::numeric, 4), 0)
+              from carta.imovel i, g where i.cod_imovel = $4
+            """);
+        cmd.Parameters.AddWithValue(tad);
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, atributos.ToJsonString());
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, new JsonArray(geoms.Select(x => x.DeepClone()).ToArray()).ToJsonString());
+        cmd.Parameters.AddWithValue(cod);
+        return await cmd.ExecuteScalarAsync(ct) is decimal d ? d : 0;
     }
 
     /// <summary>Guarda a feição do INPE (carta.prodes ou carta.deter) e devolve os hectares do imóvel que ela cobre.</summary>

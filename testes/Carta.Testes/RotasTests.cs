@@ -102,11 +102,15 @@ public class RotasTests(Site site)
     }
 
     [Fact]
-    public async Task Documento_sem_json_ou_grande_demais_400()
+    public async Task Documento_sem_json_400_e_grande_demais_413_sem_registrar()
     {
         using var c = Cliente();
         Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsync("/p/documento", new StringContent(Cpf, Encoding.UTF8, "text/plain"))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsync("/p/documento", Corpo($"{{\"documento\":\"{new string('1', 5000)}\"}}"))).StatusCode);
+        await using var conta = site.Banco.CreateCommand("select count(*) from carta.consulta");
+        var antes = (long)(await conta.ExecuteScalarAsync())!;
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge,
+            (await c.PostAsync("/p/documento", Corpo($"{{\"documento\":\"{new string('1', 5000)}\"}}"))).StatusCode);
+        Assert.Equal(antes, (long)(await conta.ExecuteScalarAsync())!);
     }
 
     [Fact]

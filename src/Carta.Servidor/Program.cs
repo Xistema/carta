@@ -12,8 +12,7 @@ using Npgsql;
 var builder = WebApplication.CreateBuilder(args);
 // o log de cada requisição traz a URL, e /documento/{cpf} levaria o CPF inteiro: fica desligado mesmo sem appsettings
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
-builder.Services.AddSingleton(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Carta")
-    ?? "Host=/var/run/postgresql;Database=carta;Username=carta"));
+builder.Services.AddSingleton(NpgsqlDataSource.Create(Conexao(builder)));
 builder.Services.AddHttpClient<FonteCar>(h =>
 {
     h.BaseAddress = new Uri("https://consulta.car.gov.br/");
@@ -47,8 +46,7 @@ if (args.Contains("carregar-mte"))
 {
     using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
     http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 CARta/0.1");
-    var (n, versao) = await FonteMte.Carregar(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Carta")
-        ?? "Host=/var/run/postgresql;Database=carta;Username=carta"), http, CancellationToken.None);
+    var (n, versao) = await FonteMte.Carregar(NpgsqlDataSource.Create(Conexao(builder)), http, CancellationToken.None);
     Console.WriteLine($"MTE: {n} empregadores carregados (lista atualizada em {versao:dd/MM/yyyy}).");
     return;
 }
@@ -58,8 +56,7 @@ if (args.FirstOrDefault(a => a is "carregar-ibama" or "carregar-cnfp") is { } co
 {
     using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(180) };
     http.DefaultRequestHeaders.UserAgent.ParseAdd("CARta/0.1");
-    var banco = NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Carta")
-        ?? "Host=/var/run/postgresql;Database=carta;Username=carta");
+    var banco = NpgsqlDataSource.Create(Conexao(builder));
     var inicio = DateTime.Now;
     var (n, versao) = comando == "carregar-ibama"
         ? await Bases.CarregarIbama(banco, http, CancellationToken.None)
@@ -80,6 +77,19 @@ app.UseExceptionHandler(e => e.Run(async http =>
     http.Response.StatusCode = 500;
     await http.Response.WriteAsJsonAsync(new { erro = "Erro interno. Tente de novo em alguns minutos." });
 }));
+
+// HTTPS obrigatório (checklist item 4): o túnel do Cloudflare entrega http:// e https:// iguais; o CF-Visitor diz qual foi.
+// O destino é fixo (nunca o Host da requisição), para não virar redirecionamento aberto.
+app.Use(async (http, next) =>
+{
+    if (http.Request.Headers["CF-Visitor"].ToString().Contains("\"scheme\":\"http\""))
+    {
+        http.Response.StatusCode = StatusCodes.Status308PermanentRedirect;
+        http.Response.Headers.Location = "https://carta.xistema.com.br" + http.Request.Path + http.Request.QueryString;
+        return;
+    }
+    await next();
+});
 
 // cabeçalhos de segurança (checklist item 14); o mapa usa as imagens de satélite da Esri
 app.Use(async (http, next) =>
@@ -134,7 +144,12 @@ p.AddEndpointFilter(async (ctx, next) =>
             if (agora - v.Janela > TimeSpan.FromMinutes(1)) limites.TryRemove(k, out _);
     var l = limites.AddOrUpdate(ip, _ => (agora, 1),
         (_, v) => agora - v.Janela > TimeSpan.FromMinutes(1) ? (agora, 1) : (v.Janela, v.N + 1));
-    if (l.N > 20) return Results.Json(new { erro = "Muitas consultas: aguarde um minuto." }, statusCode: 429);
+    if (l.N > 20)
+    {
+        // a Vigia conta estas linhas (rajada = 20 ou mais em 15 min); ip é a chave do limite (IPv4 ou prefixo /64)
+        Log(ctx.HttpContext).LogWarning("Carta limite: {Rota} ip={Ip}", Rota(ctx.HttpContext), ip);
+        return Results.Json(new { erro = "Muitas consultas: aguarde um minuto." }, statusCode: 429);
+    }
     ctx.HttpContext.Items["origem"] = "painel";
     return await next(ctx);
 });
@@ -240,5 +255,11 @@ static string ChaveDoLimite(string? ip)
 // rota sem o valor consultado: o CPF/CNPJ não vai para o log
 static string Rota(HttpContext http) =>
     (http.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText is { } padrao ? $"{http.Request.Method} {padrao}" : http.Request.Method;
+
+// conexão obrigatória fora do desenvolvimento: sem ConnectionStrings__Carta o serviço não sobe (nada de valor padrão em produção)
+static string Conexao(WebApplicationBuilder b) =>
+    b.Configuration.GetConnectionString("Carta") is { Length: > 0 } c ? c
+    : b.Environment.IsDevelopment() ? "Host=/var/run/postgresql;Database=carta;Username=carta"
+    : throw new InvalidOperationException("Falta ConnectionStrings__Carta (/etc/carta/servidor.env).");
 
 static ILogger Log(HttpContext http) => http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Carta");

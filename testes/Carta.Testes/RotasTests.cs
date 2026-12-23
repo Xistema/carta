@@ -60,6 +60,7 @@ public class RotasTests(Site site)
         using var c = Cliente("10.250.250.1");
         for (var i = 0; i < 20; i++) Assert.Equal(HttpStatusCode.BadRequest, (await c.GetAsync("/p/car/x")).StatusCode);
         Assert.Equal((HttpStatusCode)429, (await c.GetAsync("/p/car/x")).StatusCode);
+        Assert.Contains(site.Logs, m => m.Contains("Carta limite: GET /p/car/{cod} ip=10.250.250.1"));
         using var outro = Cliente("10.250.250.2");
         Assert.Equal(HttpStatusCode.BadRequest, (await outro.GetAsync("/p/car/x")).StatusCode);
     }
@@ -153,5 +154,21 @@ public class RotasTests(Site site)
     {
         using var c = Cliente();
         Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync(url)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Http_redireciona_para_https_sem_seguir_o_host()
+    {
+        using var c = site.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var req = new HttpRequestMessage(HttpMethod.Get, "/?car=X");
+        req.Headers.Add("CF-Visitor", "{\"scheme\":\"http\"}");
+        req.Headers.Host = "mal.example";
+        var r = await c.SendAsync(req);
+        Assert.Equal(HttpStatusCode.PermanentRedirect, r.StatusCode);
+        Assert.Equal("https://carta.xistema.com.br/?car=X", r.Headers.Location!.ToString());
+
+        var https = new HttpRequestMessage(HttpMethod.Get, "/");
+        https.Headers.Add("CF-Visitor", "{\"scheme\":\"https\"}");
+        Assert.Equal(HttpStatusCode.OK, (await c.SendAsync(https)).StatusCode);
     }
 }

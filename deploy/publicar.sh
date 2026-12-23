@@ -71,6 +71,9 @@ saida="${TMPDIR:-/tmp}/carta-publicar-$rel"
 "$DOTNET" publish "$raiz/src/Carta.Servidor" -c Release -r linux-x64 --self-contained false -o "$saida/servidor" --nologo -v q
 rm -f "$saida"/servidor/web.config "$saida"/servidor/appsettings.Development.json
 echo "$alvo" > "$saida/servidor/VERSAO"
+# JS/CSS com a versão no endereço: o Cloudflare guarda arquivo estático por 4 h (padrão de publicação)
+sed -i -E "s#(href|src)=\"/(app\.(css|js))\"#\1=\"/\2?v=${alvo:0:7}\"#" "$saida/servidor/wwwroot/index.html"
+grep -q "app.js?v=${alvo:0:7}" "$saida/servidor/wwwroot/index.html" || { echo "não marcou a versão no index.html" >&2; exit 1; }
 mkdir -p "$saida/unidades" && cp "$raiz"/deploy/*.service "$raiz"/deploy/*.timer "$saida/unidades/"
 
 # 4. portão XUIX (período de adaptação: só avisa)

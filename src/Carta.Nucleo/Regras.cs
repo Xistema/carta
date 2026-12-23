@@ -14,6 +14,10 @@ public static class Regras
     /// <summary>Validade da ficha feita com alguma fonte fora do ar: o bastante para o laudo sair igual à tela e não repetir as consultas.</summary>
     public static readonly TimeSpan ValidadeIncompleta = TimeSpan.FromMinutes(5);
 
+    /// <summary>Área para leitura, com até duas casas. Uma sobreposição menor que isso não pode aparecer como zero: ela conta na ficha.</summary>
+    public static string Hectares(decimal ha) => ha is > 0 and < 0.01m ? "menos de 0,01" : ha.ToString("0.##", Br);
+    static readonly CultureInfo Br = new("pt-BR");
+
     /// <summary>Situação da inscrição no CAR (campo status_imovel do SICAR).</summary>
     public static (string Resultado, string Texto) SituacaoCar(string? status) => status switch
     {

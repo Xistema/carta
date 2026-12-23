@@ -8,7 +8,6 @@ namespace Carta.Servidor;
 
 public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama ibama, FonteInpe inpe, FonteCnfp cnfp, ILogger<Avaliador> log)
 {
-    static readonly System.Globalization.CultureInfo Br = new("pt-BR");
     /// <summary>Embargo com até esta área dentro do imóvel só encosta na divisa: não entra na ficha nem no total.</summary>
     const decimal AreaMinimaHa = 0.0001m;
 
@@ -29,10 +28,11 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         var bioma = Regras.Bioma(Texto(p, "bioma"));
         var prodes = ChecarInpe(cod, bioma, geom, "prodes", ct);
         var deter = ChecarInpe(cod, bioma, geom, "deter", ct);
+        var noMapa = new List<(string Tad, List<JsonNode> Geoms)>();
         var checagens = new List<Checagem>
         {
             ChecarSituacao(p, dataCar),
-            await ChecarEmbargos(cod, p, geom, ct),
+            await ChecarEmbargos(cod, p, geom, noMapa, ct),
             await ChecarSobreposicao(cod, p, geom, area, "sobreposicao_area_indigena", "terra_indigena", "Terra Indígena",
                 "terra_indigena_imovel", "codigo,nome", "impede", dataCar, ct),
             await ChecarSobreposicao(cod, p, geom, area, "sobreposicao_unidade_conservacao", "unidade_conservacao", "Unidade de Conservação",
@@ -55,8 +55,9 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             p["modulos_rurais"]?.GetValue<int>(), area, Texto(p, "status_imovel") ?? "", Texto(p, "situacao_analise"),
             resultado, resumo, checagens, checagens.Where(c => c.Resultado == "sem_dado").Select(c => c.Titulo).ToList(),
             Regras.Referencia, DateTimeOffset.Now);
+        var mapa = geom is null ? null : await MontarMapa(cod, geom, noMapa, ct);
         // com fonte fora a ficha sai incompleta: guardada pelo dia, ela esconderia a volta da fonte
-        await GuardarFicha(ficha, checagens.Any(c => c.FonteFora) ? Regras.ValidadeIncompleta : Regras.Validade, ct);
+        await GuardarFicha(ficha, mapa, checagens.Any(c => c.FonteFora) ? Regras.ValidadeIncompleta : Regras.Validade, ct);
         return ficha;
     }
 
@@ -69,7 +70,9 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             txt + (analise is null ? "" : $"; análise: {analise}") + ".", FonteCar.Nome, FonteCar.Link, data);
     }
 
-    async Task<Checagem> ChecarEmbargos(string cod, JsonObject p, JsonNode? geom, CancellationToken ct)
+    /// <summary>Embargos do IBAMA sobre o imóvel; os que entram na ficha vão também para <paramref name="noMapa"/>.</summary>
+    async Task<Checagem> ChecarEmbargos(string cod, JsonObject p, JsonNode? geom, List<(string Tad, List<JsonNode> Geoms)> noMapa,
+        CancellationToken ct)
     {
         const string titulo = "Área embargada pelo IBAMA";
         var segundoCar = Numero(p, "sobreposicao_area_embargada");
@@ -89,7 +92,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         }
 
         var evid = new JsonArray();
-        // um TAD pode vir em várias feições: guarda a união delas sob o TAD, senão a última sobrescreveria as outras
+        // um TAD pode vir em várias feições: vale a união delas
         var porTad = new List<(string Tad, JsonObject A, List<JsonNode> Geoms)>();
         foreach (var e in embargos)
         {
@@ -100,11 +103,12 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             if (e["geometry"] is { } g) porTad[item].Geoms.Add(g);
         }
         // embargos podem se sobrepor entre si: o total é a área da união, não a soma
-        var (areas, total) = await GuardarEmbargos(cod, porTad, ct);
-        foreach (var (tad, a, _) in porTad)
+        var (areas, total) = await AreasEmbargos(cod, porTad.Select(x => (x.Tad, x.Geoms)).ToList(), ct);
+        foreach (var (tad, a, geoms) in porTad)
         {
             var inter = areas.GetValueOrDefault(tad);
             if (inter <= AreaMinimaHa) continue; // só encosta na divisa
+            noMapa.Add((tad, geoms));
             evid.Add(new JsonObject
             {
                 ["tad"] = tad,
@@ -122,7 +126,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             ? new("embargo_ibama", titulo, "passa", "Nenhum embargo do IBAMA cruza o imóvel.", FonteIbama.Nome, FonteIbama.Link,
                 carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"))
             : new("embargo_ibama", titulo, "impede",
-                $"{evid.Count} embargo(s) do IBAMA sobre {total.ToString("0.##", Br)} ha do imóvel.", FonteIbama.Nome, FonteIbama.Link,
+                $"{evid.Count} embargo(s) do IBAMA sobre {Regras.Hectares(total)} ha do imóvel.", FonteIbama.Nome, FonteIbama.Link,
                 carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"), evid);
     }
 
@@ -194,8 +198,8 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         var recentes = achados.OrderByDescending(x => x.Ordem, StringComparer.Ordinal).ToList();
         var evid = new JsonArray();
         foreach (var x in recentes.Take(mostrar)) evid.Add(x.Ev);
-        var sobre = $"{achados.Count} {(prodes ? "polígono(s) de desmatamento" : "alerta(s)")} sobre {total.ToString("0.##", Br)} ha do imóvel"
-            + (prodes ? $" ({desde2019.ToString("0.##", Br)} ha de 2019 em diante)" : "");
+        var sobre = $"{achados.Count} {(prodes ? "polígono(s) de desmatamento" : "alerta(s)")} sobre {Regras.Hectares(total)} ha do imóvel"
+            + (prodes ? $" ({Regras.Hectares(desde2019)} ha de 2019 em diante)" : "");
         var detalhe = sobre + ". A conferir no MCR 2-9."
             + (achados.Count > mostrar ? $" Lista dos {mostrar} mais recentes." : "")
             + (truncado ? $" A consulta passou de {FonteInpe.Limite} feições e foi cortada: pode haver mais." : "");
@@ -259,7 +263,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         var evid = new JsonArray();
         foreach (var x in maiores.Take(50)) evid.Add(x.Ev);
         var nomes = string.Join(", ", maiores.Take(3).Select(x => x.Ev["nome"]?.ToString()).Where(n => n is not null).Distinct());
-        var detalhe = $"{achados.Count} floresta(s) pública(s) tipo B sobre {total.ToString("0.##", Br)} ha do imóvel ({nomes}"
+        var detalhe = $"{achados.Count} floresta(s) pública(s) tipo B sobre {Regras.Hectares(total)} ha do imóvel ({nomes}"
             + (achados.Count > 3 ? ", ..." : "") + "). Floresta pública sem destinação: a conferir no MCR 2-9."
             + (truncado ? $" A consulta passou de {FonteCnfp.Limite} florestas e foi cortada: pode haver mais." : "");
         return new("florestas_publicas", titulo, "conferir", detalhe, FonteCnfp.Nome, FonteCnfp.Link, dataBase, evid);
@@ -321,9 +325,9 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             : "";
         // folga de 0,5%: o SICAR calcula a área em outra projeção e pequenas diferenças são esperadas
         var detalhe = areaImovel is > 0 && ha > areaImovel.Value * 1.005m
-            ? $"O SICAR informa {ha.ToString("0.##", Br)} ha sobrepostos{nomes}, mais que a área do imóvel ({areaImovel.Value.ToString("0.##", Br)} ha):"
+            ? $"O SICAR informa {Regras.Hectares(ha)} ha sobrepostos{nomes}, mais que a área do imóvel ({Regras.Hectares(areaImovel.Value)} ha):"
               + " na prática, o imóvel inteiro." + (camada is null ? " A camada de origem não é pública, então a sobreposição não foi recalculada aqui." : "")
-            : $"{ha.ToString("0.##", Br)} ha sobrepostos{nomes}.";
+            : $"{Regras.Hectares(ha)} ha sobrepostos{nomes}.";
         return new(codigo, titulo, seHouver, detalhe + obs, FonteCar.Nome, FonteCar.Link, data, evid) { FonteFora = fora };
     }
 
@@ -336,15 +340,19 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         return await cmd.ExecuteScalarAsync(ct) is string s ? JsonSerializer.Deserialize<Ficha>(s, Json.Opcoes) : null;
     }
 
-    async Task GuardarFicha(Ficha f, TimeSpan validade, CancellationToken ct)
+    /// <summary>Guarda a ficha e o mapa dela na mesma linha: um nunca muda sem o outro, mesmo com a consulta interrompida no meio
+    /// ou com duas consultas do mesmo imóvel ao mesmo tempo.</summary>
+    async Task GuardarFicha(Ficha f, string? mapa, TimeSpan validade, CancellationToken ct)
     {
         await using var cmd = banco.CreateCommand("""
-            insert into carta.ficha (cod_imovel, ficha, valida_ate) values ($1, $2, now() + $3)
-            on conflict (cod_imovel) do update set ficha = excluded.ficha, gerada_em = now(), valida_ate = excluded.valida_ate
+            insert into carta.ficha (cod_imovel, ficha, valida_ate, mapa) values ($1, $2, now() + $3, $4)
+            on conflict (cod_imovel) do update set ficha = excluded.ficha, gerada_em = now(), valida_ate = excluded.valida_ate,
+                   mapa = excluded.mapa
             """);
         cmd.Parameters.AddWithValue(f.CodImovel);
         cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, JsonSerializer.Serialize(f, Json.Opcoes));
         cmd.Parameters.AddWithValue(validade);
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)mapa ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -366,56 +374,47 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         return (decimal?)await cmd.ExecuteScalarAsync(ct);
     }
 
-    /// <summary>Troca os embargos guardados do imóvel pelos da consulta atual (um TAD = a união das suas feições) e devolve os hectares
-    /// do imóvel cobertos por cada TAD e pela união dos que passam de AreaMinimaHa. A chave é (imóvel, TAD): a consulta só traz as feições que cruzam este
-    /// imóvel, e guardar só pelo TAD deixaria a consulta de um imóvel apagar o embargo de outro. As áreas saem das geometrias
-    /// recebidas, sem reler a tabela (carta.embargo_imovel, criada em db/base.sql).</summary>
-    internal async Task<(Dictionary<string, decimal> PorTad, decimal Total)> GuardarEmbargos(string cod,
-        IReadOnlyCollection<(string Tad, JsonObject A, List<JsonNode> Geoms)> embargos, CancellationToken ct)
+    /// <summary>Hectares do imóvel (já guardado) cobertos por cada TAD (a união das suas feições) e pela união dos que passam de
+    /// AreaMinimaHa. Só calcula: o que aparece no mapa é gravado com a ficha (GuardarFicha).</summary>
+    internal async Task<(Dictionary<string, decimal> PorTad, decimal Total)> AreasEmbargos(string cod,
+        List<(string Tad, List<JsonNode> Geoms)> embargos, CancellationToken ct)
     {
-        var lista = new JsonArray(embargos.Where(e => e.Geoms.Count > 0).Select(e => (JsonNode)new JsonObject
-        {
-            ["tad"] = e.Tad, ["a"] = e.A.DeepClone(), ["g"] = new JsonArray(e.Geoms.Select(g => g.DeepClone()).ToArray()),
-        }).ToArray());
-        await using var con = await banco.OpenConnectionAsync(ct);
-        await using var tx = await con.BeginTransactionAsync(ct);
-        // duas consultas do mesmo imóvel ao mesmo tempo: uma troca por vez
-        await using (var del = new NpgsqlCommand("select pg_advisory_xact_lock(hashtext($1))", con, tx))
-        {
-            del.Parameters.AddWithValue(cod);
-            await del.ExecuteNonQueryAsync(ct);
-            del.CommandText = "delete from carta.embargo_imovel where cod_imovel = $1";
-            await del.ExecuteNonQueryAsync(ct);
-        }
         var porTad = new Dictionary<string, decimal>();
         decimal total = 0;
-        if (lista.Count > 0)
-        {
-            await using var cmd = new NpgsqlCommand("""
-                with t as (
-                  select x->>'tad' tad, x->'a' a,
-                         (select st_multi(st_collectionextract(st_makevalid(st_union(
-                                   st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson(g::text), 4326)), 3))), 3))
-                            from jsonb_array_elements(x->'g') g) geom
-                    from jsonb_array_elements($2::jsonb) x),
-                ins as (
-                  insert into carta.embargo_imovel (cod_imovel, num_tad, atributos, geom) select $1, tad, a, geom from t),
-                c as (
-                  select tad, g, coalesce(round((st_area(g::geography) / 10000)::numeric, 4), 0) ha
-                    from (select t.tad, st_intersection(i.geom, t.geom) g from carta.imovel i, t where i.cod_imovel = $1) x)
-                select tad, ha,
-                       (select coalesce(round((st_area(st_union(g)::geography) / 10000)::numeric, 4), 0) from c where ha > $3)
-                  from c
-                """, con, tx);
-            cmd.Parameters.AddWithValue(cod);
-            cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, lista.ToJsonString());
-            cmd.Parameters.AddWithValue(AreaMinimaHa);
-            await using var r = await cmd.ExecuteReaderAsync(ct);
-            while (await r.ReadAsync(ct)) { porTad[r.GetString(0)] = r.GetDecimal(1); total = r.GetDecimal(2); }
-        }
-        await tx.CommitAsync(ct);
+        await using var cmd = banco.CreateCommand($"""
+            with t as ({SqlTads("$2")}),
+            c as (
+              select tad, g, coalesce(round((st_area(g::geography) / 10000)::numeric, 4), 0) ha
+                from (select t.tad, st_intersection(i.geom, t.geom) g from carta.imovel i, t where i.cod_imovel = $1) x)
+            select tad, ha,
+                   (select coalesce(round((st_area(st_union(g)::geography) / 10000)::numeric, 4), 0) from c where ha > $3)
+              from c
+            """);
+        cmd.Parameters.AddWithValue(cod);
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, ListaTads(embargos));
+        cmd.Parameters.AddWithValue(AreaMinimaHa);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct)) { porTad[r.GetString(0)] = r.GetDecimal(1); total = r.GetDecimal(2); }
         return (porTad, total);
     }
+
+    static string ListaTads(List<(string Tad, List<JsonNode> Geoms)> embargos) =>
+        new JsonArray(embargos.Where(e => e.Geoms.Count > 0).Select(e => (JsonNode)new JsonObject
+        {
+            ["tad"] = e.Tad, ["g"] = new JsonArray(e.Geoms.Select(g => g.DeepClone()).ToArray()),
+        }).ToArray()).ToJsonString();
+
+    /// <summary>GeoJSON corrigido e só com a parte que é polígono.</summary>
+    static string SqlPoligono(string geojson) =>
+        $"st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson({geojson}), 4326)), 3))";
+
+    /// <summary>Linhas (tad, geom) da lista de <see cref="ListaTads"/>, cada TAD com a união das suas feições.</summary>
+    static string SqlTads(string parametro) => $"""
+        select x->>'tad' tad,
+               (select st_multi(st_collectionextract(st_makevalid(st_union({SqlPoligono("g::text")})), 3))
+                  from jsonb_array_elements(x->'g') g) geom
+          from jsonb_array_elements({parametro}::jsonb) x
+        """;
 
     /// <summary>Guarda a feição do INPE (carta.prodes ou carta.deter) e devolve os hectares do imóvel que ela cobre.</summary>
     async Task<decimal> GuardarInpeEIntersectar(string tabela, string cod, string chave, JsonObject atributos, JsonNode? geom, CancellationToken ct)
@@ -453,25 +452,30 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         return await cmd.ExecuteScalarAsync(ct) is decimal d ? d : 0;
     }
 
-    /// <summary>Contorno do imóvel e dos embargos listados na ficha guardada, para o mapa do painel; null se não há ficha ou se ela
-    /// saiu sem geometria. O contorno de uma consulta anterior pode continuar em carta.imovel: apagá-lo faria outra consulta em
-    /// andamento do mesmo imóvel não achar embargo nenhum. Por isso quem decide o que aparece é a ficha.</summary>
-    public async Task<string?> Mapa(string cod, CancellationToken ct)
+    /// <summary>Mapa do painel: contorno do imóvel e dos embargos listados na ficha, com as geometrias desta mesma avaliação.</summary>
+    async Task<string?> MontarMapa(string cod, JsonNode geom, List<(string Tad, List<JsonNode> Geoms)> embargos, CancellationToken ct)
     {
-        await using var cmd = banco.CreateCommand("""
-            with ficha as (select ficha from carta.ficha where cod_imovel = $1 and ficha->>'areaHa' is not null)
+        await using var cmd = banco.CreateCommand($"""
+            with i as (select {SqlPoligono("$2")} geom), t as ({SqlTads("$3")})
             select json_build_object('type', 'FeatureCollection', 'features', json_agg(f))::text from (
               select json_build_object('type', 'Feature', 'geometry', st_asgeojson(i.geom, 6)::json,
-                     'properties', json_build_object('tipo', 'imovel', 'nome', i.cod_imovel)) f
-                from carta.imovel i, ficha where i.cod_imovel = $1
+                     'properties', json_build_object('tipo', 'imovel', 'nome', $1)) f
+                from i
               union all
-              select json_build_object('type', 'Feature', 'geometry', st_asgeojson(st_intersection(e.geom, st_expand(i.geom, 0.05)), 6)::json,
-                     'properties', json_build_object('tipo', 'embargo', 'nome', 'TAD ' || e.num_tad))
-                from carta.imovel i join carta.embargo_imovel e on e.cod_imovel = i.cod_imovel and st_intersects(e.geom, i.geom), ficha
-               where i.cod_imovel = $1
-                 and jsonb_path_query_array(ficha.ficha, '$.checagens[*] ? (@.codigo == "embargo_ibama").evidencias[*].tad') ? e.num_tad) x
-            having count(*) > 0
+              select json_build_object('type', 'Feature', 'geometry', st_asgeojson(st_intersection(t.geom, st_expand(i.geom, 0.05)), 6)::json,
+                     'properties', json_build_object('tipo', 'embargo', 'nome', 'TAD ' || t.tad))
+                from i, t) x
             """);
+        cmd.Parameters.AddWithValue(cod);
+        cmd.Parameters.AddWithValue(geom.ToJsonString());
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, ListaTads(embargos));
+        return await cmd.ExecuteScalarAsync(ct) as string;
+    }
+
+    /// <summary>Mapa guardado com a ficha; null se não há ficha ou se ela saiu sem geometria.</summary>
+    public async Task<string?> Mapa(string cod, CancellationToken ct)
+    {
+        await using var cmd = banco.CreateCommand("select mapa from carta.ficha where cod_imovel = $1");
         cmd.Parameters.AddWithValue(cod);
         return await cmd.ExecuteScalarAsync(ct) as string;
     }

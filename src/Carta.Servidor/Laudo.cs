@@ -119,7 +119,7 @@ public static class Laudo
 
     // o número é decimal na ficha recém-calculada e JsonElement na que veio do cache: GetValue<double> só aceita a segunda
     static string Ha(System.Text.Json.Nodes.JsonNode? n) =>
-        (n is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<decimal>(out var d) ? d : 0).ToString("0.##", Br);
+        Regras.Hectares(n is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<decimal>(out var d) ? d : 0);
 
     // só o dia, como a fonte publicou: converter "...Z" para o fuso local mostraria o dia anterior
     internal static string Data(string? iso) =>

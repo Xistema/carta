@@ -35,9 +35,7 @@ public sealed class FonteCar(HttpClient http)
         using var resp = await http.GetAsync(url, ct);
         resp.EnsureSuccessStatusCode();
         var corpo = await resp.Content.ReadAsStringAsync(ct);
-        if (!corpo.TrimStart().StartsWith('{'))
-            throw new FonteForaException($"SICAR respondeu algo que não é JSON na camada {camada}");
-        return JsonNode.Parse(corpo)!["features"]!.AsArray();
+        return Resposta.Ler(corpo, $"SICAR ({camada})").Feicoes;
     }
 }
 
@@ -83,14 +81,7 @@ public sealed class FonteIbama(HttpClient http)
         using var resp = await http.PostAsync(Caminho, new FormUrlEncodedContent(p), ct);
         resp.EnsureSuccessStatusCode();
         var corpo = await resp.Content.ReadAsStringAsync(ct);
-        if (!corpo.TrimStart().StartsWith('{'))
-            throw new FonteForaException("IBAMA: resposta fora do formato");
-        JsonNode no;
-        try { no = JsonNode.Parse(corpo)!; }
-        catch (System.Text.Json.JsonException) { throw new FonteForaException("IBAMA: resposta fora do formato"); }
-        if (no["error"] is { } erro)
-            throw new FonteForaException($"IBAMA: {erro["message"]}");
-        var feicoes = no["features"]!.AsArray();
+        var feicoes = Resposta.Ler(corpo, "IBAMA").Feicoes;
         foreach (var f in feicoes) ConverterDatas(f!["properties"]!.AsObject());
         return feicoes;
     }
@@ -122,10 +113,7 @@ public sealed class FonteInpe(HttpClient http)
         using var resp = await http.GetAsync(url, ct);
         resp.EnsureSuccessStatusCode();
         var corpo = await resp.Content.ReadAsStringAsync(ct);
-        if (!corpo.TrimStart().StartsWith('{'))
-            throw new FonteForaException($"INPE respondeu algo que não é JSON na camada {camada}");
-        var no = JsonNode.Parse(corpo)!;
-        var feicoes = no["features"]!.AsArray();
+        var (no, feicoes) = Resposta.Ler(corpo, $"INPE ({camada})");
         var casadas = no["numberMatched"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : feicoes.Count;
         return (feicoes, casadas > feicoes.Count);
     }
@@ -168,14 +156,26 @@ public sealed class FonteCnfp(HttpClient http)
         }), ct);
         resp.EnsureSuccessStatusCode();
         var corpo = await resp.Content.ReadAsStringAsync(ct);
-        if (!corpo.TrimStart().StartsWith('{'))
-            throw new FonteForaException("SFB respondeu algo que não é JSON no CNFP");
-        var no = JsonNode.Parse(corpo)!;
-        if (no["error"] is { } erro)
-            throw new FonteForaException($"SFB: {erro["message"]}");
+        var (no, feicoes) = Resposta.Ler(corpo, "SFB (CNFP)");
         var truncado = no["exceededTransferLimit"] is JsonValue v && v.TryGetValue<bool>(out var b) && b
                        || no["properties"]?["exceededTransferLimit"] is JsonValue v2 && v2.TryGetValue<bool>(out var b2) && b2;
-        return (no["features"]!.AsArray(), truncado);
+        return (feicoes, truncado);
+    }
+}
+
+/// <summary>Leitura da resposta das fontes. Página de erro, JSON cortado, erro anunciado ou falta da lista de feições = fonte fora,
+/// e só a checagem dela fica sem dado.</summary>
+static class Resposta
+{
+    public static (JsonObject No, JsonArray Feicoes) Ler(string corpo, string fonte)
+    {
+        JsonNode? no;
+        try { no = JsonNode.Parse(corpo); }
+        catch (JsonException) { throw new FonteForaException($"{fonte}: a resposta não é um JSON completo"); }
+        if (no is JsonObject o && o["error"] is { } erro)
+            throw new FonteForaException($"{fonte}: {(erro is JsonObject e ? e["message"] : erro)}");
+        return no is JsonObject { } r && r["features"] is JsonArray feicoes
+            ? (r, feicoes) : throw new FonteForaException($"{fonte}: resposta sem a lista de feições");
     }
 }
 

@@ -2,6 +2,8 @@ const nomes = { impede: "Impede", conferir: "Conferir", passa: "Passa", sem_dado
 const rotulo = { impedido: "IMPEDIDO", conferir: "CONFERIR", apto: "APTO" };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 const br = (n, d = 2) => n == null ? "—" : Number(n).toLocaleString("pt-BR", { maximumFractionDigits: d });
+// sobreposição que conta na ficha não pode aparecer como zero (mesma regra do laudo)
+const ha = (n) => n > 0 && n < 0.01 ? "menos de 0,01" : br(n);
 const data = s => s ? esc(String(s).slice(0, 10).split("-").reverse().join("/")) : "";
 
 const mapa = L.map("mapa").setView([-14, -52], 4);
@@ -21,11 +23,11 @@ function evidencias(c) {
   if (!c.evidencias) return "";
   return c.evidencias.map(e => {
     if (e.tad) return `<div class="ev">TAD ${esc(e.tad)}${e.autoInfracao ? " · auto " + esc(e.autoInfracao) : ""} · ${data(e.dataEmbargo)}`
-      + `${e.sobreposicaoHa != null ? " · " + br(e.sobreposicaoHa) + " ha no imóvel" : ""}${e.municipio ? " · " + esc(e.municipio) + "/" + esc(e.uf) : ""}</div>`;
+      + `${e.sobreposicaoHa != null ? " · " + ha(e.sobreposicaoHa) + " ha no imóvel" : ""}${e.municipio ? " · " + esc(e.municipio) + "/" + esc(e.uf) : ""}</div>`;
     if (e.ano != null || e.data) return `<div class="ev">${e.ano != null ? "PRODES " + esc(e.ano) + " · imagem de " + data(e.dataImagem) : "Alerta de " + data(e.data)}`
-      + `${e.classe ? " · " + esc(e.classe) : ""} · ${br(e.sobreposicaoHa)} ha no imóvel</div>`;
+      + `${e.classe ? " · " + esc(e.classe) : ""} · ${ha(e.sobreposicaoHa)} ha no imóvel</div>`;
     if (e.codigo && e.categoria) return `<div class="ev">${esc(e.nome)} · ${esc(e.codigo)} · ${esc(e.categoria)}${e.municipio ? " · " + esc(e.municipio) + "/" + esc(e.uf) : ""}`
-      + ` · ${br(e.sobreposicaoHa)} ha no imóvel</div>`;
+      + ` · ${ha(e.sobreposicaoHa)} ha no imóvel</div>`;
     return `<div class="ev">${esc(e.nome || JSON.stringify(e))}</div>`;
   }).join("");
 }

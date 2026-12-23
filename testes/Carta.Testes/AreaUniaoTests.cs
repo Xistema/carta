@@ -44,7 +44,7 @@ public class AreaUniaoTests(Site site)
     }
 
     [Fact]
-    public async Task Tad_em_varias_feicoes_guarda_a_uniao_delas()
+    public async Task Tad_em_varias_feicoes_vale_a_uniao_delas()
     {
         await Executar("""
             insert into carta.imovel (cod_imovel, propriedades, geom) values ($1, '{}'::jsonb,
@@ -56,10 +56,10 @@ public class AreaUniaoTests(Site site)
         var av = site.Services.GetRequiredService<Avaliador>();
 
         // um TAD em duas feições (sobrepostas em 0,002 grau) que juntas cobrem o imóvel inteiro, e outro TAD por cima da primeira
-        var (areas, total) = await av.GuardarEmbargos(Cod, [
-            ("TESTE-UNIAO-MULTI", new JsonObject(), [Faixa(-55, -54.994), Faixa(-54.996, -54.99)]),
-            ("TESTE-UNIAO-PARTE", new JsonObject(), [Faixa(-55, -54.994)]),
-            ("TESTE-UNIAO-VAZIO", new JsonObject(), [])], default);
+        var (areas, total) = await av.AreasEmbargos(Cod, [
+            ("TESTE-UNIAO-MULTI", [Faixa(-55, -54.994), Faixa(-54.996, -54.99)]),
+            ("TESTE-UNIAO-PARTE", [Faixa(-55, -54.994)]),
+            ("TESTE-UNIAO-VAZIO", [])], default);
         await using var cmd = site.Banco.CreateCommand(
             "select round((st_area(geom::geography) / 10000)::numeric, 4) from carta.imovel where cod_imovel = $1");
         cmd.Parameters.AddWithValue(Cod);
@@ -68,7 +68,7 @@ public class AreaUniaoTests(Site site)
         Assert.InRange(areas["TESTE-UNIAO-PARTE"], imovel * 0.59m, imovel * 0.61m);
         Assert.False(areas.ContainsKey("TESTE-UNIAO-VAZIO"));
         Assert.Equal(imovel, total); // sem contar duas vezes a área comum aos dois
-        Assert.Equal(0m, (await av.GuardarEmbargos(Cod, [], default)).Total);
+        Assert.Equal(0m, (await av.AreasEmbargos(Cod, [], default)).Total);
     }
 
     async Task Executar(string sql, string? cod = null)

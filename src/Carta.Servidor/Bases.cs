@@ -64,7 +64,7 @@ public static class Bases
             """, "delete from carta.cnfp_base", null, ct);
 
     /// <summary>Baixa a camada inteira em páginas (ordenada pela chave) e troca o conteúdo da tabela numa transação. Aborta e mantém
-    /// a carga anterior se a fonte anunciar zero registro ou se vier menos de 98% do total anunciado.</summary>
+    /// a carga anterior se a fonte anunciar zero registro ou se vierem menos de 98% do total anunciado em registros distintos.</summary>
     static async Task<(int, DateOnly?)> Carregar(NpgsqlDataSource banco, HttpClient http, string nome, string servico, string where,
         string campos, string ordem, int pagina, string inserir, string apagar, string? sqlVersao, CancellationToken ct)
     {
@@ -75,7 +75,7 @@ public static class Bases
         await using var con = await banco.OpenConnectionAsync(ct);
         await using var tx = await con.BeginTransactionAsync(ct);
         await using (var del = new NpgsqlCommand(apagar, con, tx)) await del.ExecuteNonQueryAsync(ct);
-        var lidos = 0;
+        var gravados = 0; // conta o que entrou na tabela: página repetida pela fonte não pode completar o total no lugar da que faltou
         for (var offset = 0; ; )
         {
             var no = await Consultar(http, servico, new()
@@ -89,13 +89,12 @@ public static class Bases
             await using (var ins = new NpgsqlCommand(inserir, con, tx) { CommandTimeout = 300 })
             {
                 ins.Parameters.AddWithValue(no.ToJsonString());
-                await ins.ExecuteNonQueryAsync(ct);
+                gravados += await ins.ExecuteNonQueryAsync(ct);
             }
-            lidos += feicoes.Count;
             offset += feicoes.Count; // a fonte pode devolver menos que a página pedida: só para na página vazia
         }
-        if (lidos < total * 0.98)
-            throw new InvalidOperationException($"{nome}: vieram {lidos} de {total} registros; carga abortada, base anterior mantida.");
+        if (gravados < total * 0.98)
+            throw new InvalidOperationException($"{nome}: vieram {gravados} registros distintos de {total}; carga abortada, base anterior mantida.");
         DateOnly? versao = null;
         if (sqlVersao is not null)
             await using (var v = new NpgsqlCommand(sqlVersao, con, tx))
@@ -106,12 +105,12 @@ public static class Bases
             """, con, tx))
         {
             reg.Parameters.AddWithValue(nome);
-            reg.Parameters.AddWithValue(lidos);
+            reg.Parameters.AddWithValue(gravados);
             reg.Parameters.AddWithValue(versao is { } x ? x : DBNull.Value);
             await reg.ExecuteNonQueryAsync(ct);
         }
         await tx.CommitAsync(ct);
-        return (lidos, versao);
+        return (gravados, versao);
     }
 
     static async Task<JsonNode> Consultar(HttpClient http, string servico, Dictionary<string, string> p, CancellationToken ct)

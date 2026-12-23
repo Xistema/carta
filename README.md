@@ -32,7 +32,7 @@ Chave no cabeçalho `X-Api-Key` (guardada só como hash SHA-256 em `carta.chave`
 
 | Rota | Devolve |
 |---|---|
-| `GET /v1/car/{cod}?renovar=true` | ficha JSON (cache de 24 h; `renovar` força nova consulta) |
+| `GET /v1/car/{cod}?renovar=true` | ficha JSON (cache de 24 h; `renovar` força nova consulta; ficha com fonte fora do ar não é guardada) |
 | `GET /v1/car/{cod}/mapa` | GeoJSON do imóvel e dos embargos |
 | `GET /v1/car/{cod}/laudo.pdf` | laudo em PDF |
 | `POST /v1/documento` (corpo `{"documento":"..."}`; o `GET /v1/documento/{cpfCnpj}` segue por compatibilidade) | embargos do IBAMA e Cadastro de Empregadores do MTE em nome do documento (CPF mascarado na resposta) |

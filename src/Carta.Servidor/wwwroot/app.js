@@ -2,7 +2,7 @@ const nomes = { impede: "Impede", conferir: "Conferir", passa: "Passa", sem_dado
 const rotulo = { impedido: "IMPEDIDO", conferir: "CONFERIR", apto: "APTO" };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 const br = (n, d = 2) => n == null ? "—" : Number(n).toLocaleString("pt-BR", { maximumFractionDigits: d });
-const data = s => s ? esc(String(s).split("-").reverse().join("/")) : "";
+const data = s => s ? esc(String(s).slice(0, 10).split("-").reverse().join("/")) : "";
 
 const mapa = L.map("mapa").setView([-14, -52], 4);
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -53,6 +53,8 @@ function desenharFicha(f, doc) {
 
 function desenharMapa(gj) {
   if (camada) mapa.removeLayer(camada);
+  camada = null;
+  if (!gj) return;
   camada = L.geoJSON(gj, {
     style: ft => ft.properties.tipo === "imovel"
       ? { color: "#ffeb3b", weight: 2, fillOpacity: 0.05 }
@@ -71,9 +73,9 @@ async function consultar(cod, doc) {
     const c = encodeURIComponent(cod.trim());
     const [ficha, d] = await Promise.all([json(`/p/car/${c}`),
       doc.trim() ? json("/p/documento", { documento: doc.trim() }) : Promise.resolve(null)]);
-    const gj = await json(`/p/car/${c}/mapa`);
     desenharFicha(ficha, d);
-    desenharMapa(gj);
+    // sem mapa (imóvel sem geometria na fonte), a ficha continua na tela
+    desenharMapa(await json(`/p/car/${c}/mapa`).catch(() => { erro.textContent = "Mapa indisponível para este imóvel."; return null; }));
     history.replaceState(null, "", `?car=${c}`);  // CPF/CNPJ nunca vai para a URL (histórico, CDN)
   } catch (e) {
     erro.textContent = e.message;

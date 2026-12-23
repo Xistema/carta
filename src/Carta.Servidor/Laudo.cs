@@ -78,15 +78,15 @@ public static class Laudo
                         if (ch.Codigo == "embargo_ibama" && ch.Evidencias is System.Text.Json.Nodes.JsonArray ev)
                             foreach (var e in ev)
                                 d.Item().PaddingTop(2).Text($"TAD {e!["tad"]} · auto {e["autoInfracao"]} · embargo em {Data(e["dataEmbargo"]?.ToString())} · " +
-                                                            $"{(e["sobreposicaoHa"]?.GetValue<double>() ?? 0).ToString("0.##", new System.Globalization.CultureInfo("pt-BR"))} ha no imóvel").FontSize(8);
+                                                            $"{Ha(e["sobreposicaoHa"])} ha no imóvel").FontSize(8);
                         if (ch.Codigo == "florestas_publicas" && ch.Evidencias is System.Text.Json.Nodes.JsonArray fp)
                             foreach (var e in fp)
                                 d.Item().PaddingTop(2).Text($"{e!["nome"]} · {e["codigo"]} · {e["categoria"]} · {e["municipio"]}/{e["uf"]} · " +
-                                                            $"{(e["sobreposicaoHa"]?.GetValue<double>() ?? 0).ToString("0.##", new System.Globalization.CultureInfo("pt-BR"))} ha no imóvel").FontSize(8);
+                                                            $"{Ha(e["sobreposicaoHa"])} ha no imóvel").FontSize(8);
                         if (ch.Codigo is "prodes" or "deter" && ch.Evidencias is System.Text.Json.Nodes.JsonArray inpe)
                             foreach (var e in inpe)
                                 d.Item().PaddingTop(2).Text((ch.Codigo == "prodes" ? $"PRODES {e!["ano"]} · imagem de {Data(e["dataImagem"]?.ToString())}" : $"Alerta de {Data(e!["data"]?.ToString())}") +
-                                                            $" · {e["classe"]} · {(e["sobreposicaoHa"]?.GetValue<double>() ?? 0).ToString("0.##", new System.Globalization.CultureInfo("pt-BR"))} ha no imóvel").FontSize(8);
+                                                            $" · {e["classe"]} · {Ha(e["sobreposicaoHa"])} ha no imóvel").FontSize(8);
                     });
                     t.Cell().BorderBottom(0.4f).Padding(3).Text($"{ch.Fonte}\n{(ch.DataBase is null ? "" : "consulta em " + Data(ch.DataBase))}").FontSize(8);
                 }
@@ -117,6 +117,12 @@ public static class Laudo
         "impede" => "Impede", "conferir" => "Conferir", "passa" => "Passa", _ => "Sem dado",
     };
 
-    static string Data(string? iso) =>
-        DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d.ToString("dd/MM/yyyy") : iso ?? "—";
+    // o número é decimal na ficha recém-calculada e JsonElement na que veio do cache: GetValue<double> só aceita a segunda
+    static string Ha(System.Text.Json.Nodes.JsonNode? n) =>
+        (n is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<decimal>(out var d) ? d : 0).ToString("0.##", Br);
+
+    // só o dia, como a fonte publicou: converter "...Z" para o fuso local mostraria o dia anterior
+    internal static string Data(string? iso) =>
+        iso is { Length: >= 10 } && DateOnly.TryParseExact(iso[..10], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
+            ? d.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) : iso ?? "—";
 }

@@ -169,12 +169,13 @@ static void MapearConsultas(RouteGroupBuilder g, bool comGetDocumento)
                 Results.BadRequest(new { erro = "Código do CAR inválido (formato UF-1234567-32 caracteres hexadecimais)." }), 400);
         try
         {
-            var f = await av.Avaliar(c, renovar == true, ct);
+            // renovar fura o cache e refaz todas as consultas às fontes: só na API com chave
+            var f = await av.Avaliar(c, renovar == true && http.Items["origem"] as string == "api", ct);
             return f is null
                 ? await Registrar(http, banco, "car", c, Results.NotFound(new { erro = "Imóvel não encontrado na base pública do CAR." }), 404)
                 : await Registrar(http, banco, "car", c, Results.Json(f, Json.Opcoes), 200);
         }
-        catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
+        catch (Exception e) when (FonteForaException.Indisponivel(e, ct))
         {
             Log(http).LogWarning(e, "Fonte fora em {Rota} (origem {Origem}, chave {Chave})", Rota(http), http.Items["origem"], http.Items["chave_id"] ?? "-");
             return await Registrar(http, banco, "car", c, Results.Json(new
@@ -201,7 +202,7 @@ static void MapearConsultas(RouteGroupBuilder g, bool comGetDocumento)
             http.Response.Headers.CacheControl = "no-store";
             return Results.File(Laudo.Gerar(f), "application/pdf", $"laudo-{c}.pdf");
         }
-        catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
+        catch (Exception e) when (FonteForaException.Indisponivel(e, ct))
         {
             Log(http).LogWarning(e, "Fonte fora em {Rota} (origem {Origem}, chave {Chave})", Rota(http), http.Items["origem"], http.Items["chave_id"] ?? "-");
             return Results.Json(new { erro = "A base pública do CAR não respondeu agora." }, statusCode: 503);
@@ -237,7 +238,7 @@ static async Task<IResult> ConsultarDocumento(string doc, HttpContext http, Docu
         return await Registrar(http, banco, "documento", "invalido", Results.BadRequest(new { erro = "CPF ou CNPJ inválido." }), 400);
     var alvo = DocumentoFiscal.Mascarar(n)!;
     try { return await Registrar(http, banco, "documento", alvo, Results.Json(await d.Consultar(n, ct), Json.Opcoes), 200); }
-    catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
+    catch (Exception e) when (FonteForaException.Indisponivel(e, ct))
     {
         Log(http).LogWarning(e, "Fonte fora em {Rota} (origem {Origem}, chave {Chave})", Rota(http), http.Items["origem"], http.Items["chave_id"] ?? "-");
         return await Registrar(http, banco, "documento", alvo,
@@ -260,9 +261,10 @@ static async Task<IResult> Registrar(HttpContext http, NpgsqlDataSource banco, s
     return r;
 }
 
-// IP do cliente: o túnel do Cloudflare manda o original em CF-Connecting-IP
+// IP do cliente: o túnel do Cloudflare (nesta máquina) manda o original em CF-Connecting-IP; de outra origem o cabeçalho não vale
 static string? IpDe(HttpContext http) =>
-    http.Request.Headers["CF-Connecting-IP"].FirstOrDefault() is { Length: > 0 } cf && IPAddress.TryParse(cf, out var ip)
+    (http.Connection.RemoteIpAddress is not { } origem || IPAddress.IsLoopback(origem))
+    && http.Request.Headers["CF-Connecting-IP"].FirstOrDefault() is { Length: > 0 } cf && IPAddress.TryParse(cf, out var ip)
         ? ip.ToString()
         : http.Connection.RemoteIpAddress?.ToString();
 

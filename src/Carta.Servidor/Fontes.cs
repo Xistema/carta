@@ -179,4 +179,10 @@ public sealed class FonteCnfp(HttpClient http)
     }
 }
 
-public sealed class FonteForaException(string msg) : Exception(msg);
+public sealed class FonteForaException(string msg) : Exception(msg)
+{
+    /// <summary>A fonte não respondeu (rede, tempo esgotado ou resposta fora do formato). Se foi o cliente que desistiu da consulta,
+    /// o cancelamento é dele, não da fonte.</summary>
+    public static bool Indisponivel(Exception e, CancellationToken cliente) =>
+        e is HttpRequestException or FonteForaException or TaskCanceledException && !cliente.IsCancellationRequested;
+}

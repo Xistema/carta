@@ -11,26 +11,26 @@ public class AreaUniaoTests(Site site)
     const string Cod = "XX-0000000-AREAUNIAO00000000000000000000";
 
     [Fact]
-    public async Task Embargos_sobrepostos_contam_a_area_uma_vez()
+    public async Task Feicoes_sobrepostas_contam_a_area_uma_vez()
     {
-        // imóvel de 0,01 x 0,01 grau; dois embargos de 0,006 x 0,01 que se sobrepõem em 0,002 x 0,01
+        // imóvel de 0,01 x 0,01 grau; duas feições de 0,006 x 0,01 que se sobrepõem em 0,002 x 0,01
         await Executar("""
             insert into carta.imovel (cod_imovel, propriedades, geom) values ($1, '{}'::jsonb,
               st_multi(st_geomfromtext('POLYGON((-55 -10, -54.99 -10, -54.99 -9.99, -55 -9.99, -55 -10))', 4326)))
             on conflict (cod_imovel) do update set geom = excluded.geom
             """, Cod);
         await Executar("""
-            insert into carta.embargo_ibama (num_tad, atributos, geom) values
+            insert into carta.prodes (chave, atributos, geom) values
               ('TESTE-UNIAO-A', '{}'::jsonb, st_multi(st_geomfromtext('POLYGON((-55 -10, -54.994 -10, -54.994 -9.99, -55 -9.99, -55 -10))', 4326))),
               ('TESTE-UNIAO-B', '{}'::jsonb, st_multi(st_geomfromtext('POLYGON((-54.996 -10, -54.99 -10, -54.99 -9.99, -54.996 -9.99, -54.996 -10))', 4326)))
-            on conflict (num_tad) do update set geom = excluded.geom
+            on conflict (chave) do update set geom = excluded.geom
             """);
         var av = site.Services.GetRequiredService<Avaliador>();
 
-        var a = await av.AreaUniao("embargo_ibama", "num_tad", Cod, ["TESTE-UNIAO-A"], default);
-        var b = await av.AreaUniao("embargo_ibama", "num_tad", Cod, ["TESTE-UNIAO-B"], default);
-        var uniao = await av.AreaUniao("embargo_ibama", "num_tad", Cod, ["TESTE-UNIAO-A", "TESTE-UNIAO-B"], default);
-        var imovel = await av.AreaUniao("embargo_ibama", "num_tad", Cod, ["TESTE-UNIAO-A", "TESTE-UNIAO-B", "inexistente"], default);
+        var a = await av.AreaUniao("prodes", "chave", Cod, ["TESTE-UNIAO-A"], default);
+        var b = await av.AreaUniao("prodes", "chave", Cod, ["TESTE-UNIAO-B"], default);
+        var uniao = await av.AreaUniao("prodes", "chave", Cod, ["TESTE-UNIAO-A", "TESTE-UNIAO-B"], default);
+        var imovel = await av.AreaUniao("prodes", "chave", Cod, ["TESTE-UNIAO-A", "TESTE-UNIAO-B", "inexistente"], default);
 
         Assert.True(a > 0 && b > 0);
         Assert.True(uniao < a + b, $"união {uniao} deveria ser menor que a soma {a + b}");
@@ -40,7 +40,7 @@ public class AreaUniaoTests(Site site)
             "select round((st_area(geom::geography) / 10000)::numeric, 4) from carta.imovel where cod_imovel = $1");
         cmd.Parameters.AddWithValue(Cod);
         Assert.Equal((decimal)(await cmd.ExecuteScalarAsync())!, uniao);
-        Assert.Equal(0m, await av.AreaUniao("embargo_ibama", "num_tad", Cod, [], default));
+        Assert.Equal(0m, await av.AreaUniao("prodes", "chave", Cod, [], default));
     }
 
     [Fact]
@@ -55,16 +55,20 @@ public class AreaUniaoTests(Site site)
             $$"""{"type":"Polygon","coordinates":[[[{{x0}},-10],[{{x1}},-10],[{{x1}},-9.99],[{{x0}},-9.99],[{{x0}},-10]]]}""")!;
         var av = site.Services.GetRequiredService<Avaliador>();
 
-        // duas feições do mesmo TAD (sobrepostas em 0,002 grau) que juntas cobrem o imóvel inteiro
-        var inter = await av.GuardarEmbargoEIntersectar(Cod, "TESTE-UNIAO-MULTI", new JsonObject(),
-            [Faixa(-55, -54.994), Faixa(-54.996, -54.99)], default);
+        // um TAD em duas feições (sobrepostas em 0,002 grau) que juntas cobrem o imóvel inteiro, e outro TAD por cima da primeira
+        var (areas, total) = await av.GuardarEmbargos(Cod, [
+            ("TESTE-UNIAO-MULTI", new JsonObject(), [Faixa(-55, -54.994), Faixa(-54.996, -54.99)]),
+            ("TESTE-UNIAO-PARTE", new JsonObject(), [Faixa(-55, -54.994)]),
+            ("TESTE-UNIAO-VAZIO", new JsonObject(), [])], default);
         await using var cmd = site.Banco.CreateCommand(
             "select round((st_area(geom::geography) / 10000)::numeric, 4) from carta.imovel where cod_imovel = $1");
         cmd.Parameters.AddWithValue(Cod);
         var imovel = (decimal)(await cmd.ExecuteScalarAsync())!;
-        Assert.Equal(imovel, inter);
-        Assert.Equal(imovel, await av.AreaUniao("embargo_ibama", "num_tad", Cod, ["TESTE-UNIAO-MULTI"], default));
-        Assert.Equal(0m, await av.GuardarEmbargoEIntersectar(Cod, "TESTE-UNIAO-VAZIO", new JsonObject(), [], default));
+        Assert.Equal(imovel, areas["TESTE-UNIAO-MULTI"]);
+        Assert.InRange(areas["TESTE-UNIAO-PARTE"], imovel * 0.59m, imovel * 0.61m);
+        Assert.False(areas.ContainsKey("TESTE-UNIAO-VAZIO"));
+        Assert.Equal(imovel, total); // sem contar duas vezes a área comum aos dois
+        Assert.Equal(0m, (await av.GuardarEmbargos(Cod, [], default)).Total);
     }
 
     async Task Executar(string sql, string? cod = null)

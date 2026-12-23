@@ -12,7 +12,18 @@ create table if not exists carta.imovel (
 );
 create index if not exists imovel_geom on carta.imovel using gist (geom);
 
--- embargos do IBAMA (PAMGIA) já vistos, por número do TAD
+-- embargos do IBAMA que cruzam cada imóvel consultado (um TAD = união das feições que cruzam aquele imóvel), trocados a cada consulta
+create table if not exists carta.embargo_imovel (
+    cod_imovel   text not null,
+    num_tad      text not null,
+    atributos    jsonb not null,
+    geom         geometry(MultiPolygon, 4326),
+    buscado_em   timestamptz not null default now(),
+    primary key (cod_imovel, num_tad)
+);
+
+-- em desuso desde a tarefa #276 (guardava só por TAD; um imóvel apagava o embargo do outro). Fica até a versão nova estar
+-- firme em produção, para a volta à versão anterior continuar funcionando.
 create table if not exists carta.embargo_ibama (
     num_tad      text primary key,
     atributos    jsonb not null,

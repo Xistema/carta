@@ -167,7 +167,8 @@ public class RotasTests(Site site)
     public async Task Fonte_fora_responde_503_sem_detalhe_tecnico()
     {
         using var c = Cliente();
-        var r = await c.GetAsync($"/p/car/{CarValido}?renovar=true");
+        // imóvel sem ficha guardada: na rota pública o renovar não fura o cache
+        var r = await c.GetAsync($"/p/car/MT-5100000-{Guid.NewGuid():N}");
         var corpo = await r.Content.ReadAsStringAsync();
         Assert.Equal(HttpStatusCode.ServiceUnavailable, r.StatusCode);
         Assert.DoesNotContain("detalhe", corpo);

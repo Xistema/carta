@@ -64,12 +64,14 @@ public static class Bases
             """, "delete from carta.cnfp_base", null, ct);
 
     /// <summary>Baixa a camada inteira em páginas (ordenada pela chave) e troca o conteúdo da tabela numa transação. Aborta e mantém
-    /// a carga anterior se vier menos de 98% do total que a fonte anuncia.</summary>
+    /// a carga anterior se a fonte anunciar zero registro ou se vier menos de 98% do total anunciado.</summary>
     static async Task<(int, DateOnly?)> Carregar(NpgsqlDataSource banco, HttpClient http, string nome, string servico, string where,
         string campos, string ordem, int pagina, string inserir, string apagar, string? sqlVersao, CancellationToken ct)
     {
         var total = (await Consultar(http, servico, new() { ["where"] = where, ["returnCountOnly"] = "true", ["f"] = "json" }, ct))["count"]!
             .GetValue<int>();
+        // fonte em manutenção responde 200 com zero: gravar isso faria a ficha dizer "passa" sem base nenhuma
+        if (total <= 0) throw new InvalidOperationException($"{nome}: a fonte anunciou {total} registros; carga abortada, base anterior mantida.");
         await using var con = await banco.OpenConnectionAsync(ct);
         await using var tx = await con.BeginTransactionAsync(ct);
         await using (var del = new NpgsqlCommand(apagar, con, tx)) await del.ExecuteNonQueryAsync(ct);

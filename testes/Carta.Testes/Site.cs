@@ -8,12 +8,15 @@ using Npgsql;
 
 namespace Carta.Testes;
 
-/// <summary>Servidor de teste contra o banco carta_test do pg-dev. Nenhuma chamada sai para a internet: todo HttpClient recusa.
+/// <summary>Servidor de teste contra o banco carta_test do pg-dev. Nenhuma chamada sai para a internet: todo HttpClient
+/// recusa ou responde o que o teste definiu em <see cref="Rede"/>.
 /// Conexão: variável CARTA_BANCO_TESTE (CI) ou o arquivo ~/.config/carta/banco-teste (fora do repositório).</summary>
 public sealed class Site : WebApplicationFactory<Program>, IAsyncLifetime
 {
     public static readonly string Conexao = MontarConexao();
     public readonly ConcurrentQueue<string> Logs = new();
+    /// <summary>Resposta simulada das fontes; null (padrão) = sem rede. Quem define volta para null no fim do teste.</summary>
+    public Func<HttpRequestMessage, CancellationToken, HttpResponseMessage>? Rede { get; set; }
     public NpgsqlDataSource Banco { get; } = NpgsqlDataSource.Create(Conexao);
 
     static string MontarConexao()
@@ -31,7 +34,7 @@ public sealed class Site : WebApplicationFactory<Program>, IAsyncLifetime
         b.UseSetting("ConnectionStrings:Carta", Conexao);
         b.ConfigureLogging(l => l.AddProvider(new Coletor(Logs)));
         b.ConfigureTestServices(s =>
-            s.ConfigureHttpClientDefaults(h => h.ConfigurePrimaryHttpMessageHandler(() => new SemRede())));
+            s.ConfigureHttpClientDefaults(h => h.ConfigurePrimaryHttpMessageHandler(() => new RedeSimulada(this))));
     }
 
     public async Task InitializeAsync()
@@ -50,10 +53,10 @@ public sealed class Site : WebApplicationFactory<Program>, IAsyncLifetime
         await base.DisposeAsync();
     }
 
-    sealed class SemRede : HttpMessageHandler
+    sealed class RedeSimulada(Site site) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct) =>
-            throw new HttpRequestException($"teste sem rede: {r.RequestUri?.Host}");
+            site.Rede is { } rede ? Task.FromResult(rede(r, ct)) : throw new HttpRequestException($"teste sem rede: {r.RequestUri?.Host}");
     }
 
     sealed class Coletor(ConcurrentQueue<string> fila) : ILoggerProvider

@@ -5,7 +5,12 @@ namespace Carta.Nucleo;
 
 /// <summary>Resultado de uma checagem: passa, impede, conferir (precisa de olho humano) ou sem_dado (base ainda não carregada).</summary>
 public sealed record Checagem(string Codigo, string Titulo, string Resultado, string Detalhe, string Fonte, string? Link,
-    string? DataBase, JsonNode? Evidencias = null);
+    string? DataBase, JsonNode? Evidencias = null)
+{
+    /// <summary>A fonte não respondeu e a checagem saiu incompleta: a ficha não vai para o cache. Não aparece na resposta.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool FonteFora { get; init; }
+}
 
 public sealed record Ficha(
     string CodImovel, string Uf, string Municipio, string? Bioma, int? ModulosFiscais, decimal? AreaHa,

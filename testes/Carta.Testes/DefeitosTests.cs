@@ -1,0 +1,254 @@
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using Carta.Servidor;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Carta.Testes;
+
+/// <summary>Defeitos da tarefa #276, com as fontes simuladas (SICAR e INPE pela rede de teste; IBAMA pela base local).</summary>
+[Collection("site")]
+public class DefeitosTests(Site site) : IAsyncLifetime
+{
+    // dois imóveis próximos, sem divisa comum, cada um com 0,01 x 0,01 grau
+    const string A = "MT-5100000-276A0000000000000000000000000001";
+    const string B = "MT-5100000-276B0000000000000000000000000002";
+    static readonly string QuadraA = Quadra(-57, -56.99), QuadraB = Quadra(-56.98, -56.97);
+    // quadrado com uma ponta de linha solta: st_makevalid devolve GeometryCollection (polígono + linha)
+    const string ComPonta = """{"type":"Polygon","coordinates":[[[-57,-10],[-56.99,-10],[-56.99,-9.99],[-56.99,-9.98],[-56.99,-9.99],[-57,-9.99],[-57,-10]]]}""";
+
+    readonly Dictionary<string, string?> imoveis = new() { [A] = QuadraA, [B] = QuadraB };
+    bool inpeFora, cnfpFora;
+
+    static string Quadra(double x0, double x1) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $$"""{"type":"Polygon","coordinates":[[[{{x0}},-10],[{{x1}},-10],[{{x1}},-9.99],[{{x0}},-9.99],[{{x0}},-10]]]}""");
+
+    public async Task InitializeAsync()
+    {
+        await Limpar();
+        await Executar("insert into carta.carga (base, registros) values ('ibama', 1) on conflict (base) do update set registros = 1, carregado_em = now()");
+        site.Rede = Responder;
+    }
+
+    public async Task DisposeAsync()
+    {
+        site.Rede = null;
+        await Limpar();
+        await Executar("update carta.carga set registros = 0, carregado_em = now() where base = 'ibama'");
+    }
+
+    async Task Limpar()
+    {
+        await Executar("truncate carta.ibama_base");
+        await Executar($"delete from carta.ficha where cod_imovel in ('{A}', '{B}')");
+        await Executar($"delete from carta.imovel where cod_imovel in ('{A}', '{B}')");
+    }
+
+    HttpResponseMessage Responder(HttpRequestMessage r, CancellationToken ct)
+    {
+        var url = Uri.UnescapeDataString(r.RequestUri!.ToString());
+        if (r.RequestUri.Host == "consulta.car.gov.br")
+        {
+            var cod = imoveis.Keys.Single(url.Contains);
+            return Json($$$"""
+                {"features":[{"type":"Feature","geometry":{{{imoveis[cod] ?? "null"}}},"properties":{"cod_imovel":"{{{cod}}}","uf":"MT",
+                 "municipio":"Teste","bioma":"1","modulos_rurais":1,"status_imovel":"AT","sobreposicao_area_embargada":0}}]}
+                """);
+        }
+        if (r.RequestUri.Host == "terrabrasilis.dpi.inpe.br" && inpeFora || r.RequestUri.Host == "mapas.florestal.gov.br" && cnfpFora)
+            throw new HttpRequestException("fonte fora (simulada)");
+        return Json("""{"features":[]}""");
+    }
+
+    static HttpResponseMessage Json(string s) => new(HttpStatusCode.OK) { Content = new StringContent(s, Encoding.UTF8, "application/json") };
+
+    async Task Executar(string sql)
+    {
+        await using var cmd = site.Banco.CreateCommand(sql);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    async Task<long> Contar(string sql)
+    {
+        await using var cmd = site.Banco.CreateCommand(sql);
+        return (long)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    Task Embargo(long id, string tad, string geom) => Executar($$"""
+        insert into carta.ibama_base (objectid, tad, atributos, geom) values ({{id}}, '{{tad}}', '{"num_tad":"{{tad}}","dat_embargo":"2024-05-10"}',
+          st_multi(st_setsrid(st_geomfromgeojson('{{geom}}'), 4326)))
+        """);
+
+    HttpClient Cliente()
+    {
+        var c = site.CreateClient();
+        c.DefaultRequestHeaders.Add("CF-Connecting-IP", $"10.{Random.Shared.Next(256)}.{Random.Shared.Next(256)}.{Random.Shared.Next(1, 255)}");
+        return c;
+    }
+
+    Avaliador Avaliador() => site.Services.GetRequiredService<Avaliador>();
+
+    static string[] Tads(string? mapa) => JsonNode.Parse(mapa!)!["features"]!.AsArray()
+        .Where(f => f!["properties"]!["tipo"]!.ToString() == "embargo").Select(f => f!["properties"]!["nome"]!.ToString()).Order().ToArray();
+
+    [Fact]
+    public async Task Laudo_sai_na_primeira_chamada_com_a_ficha_fora_do_cache()
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        using var c = Cliente();
+        foreach (var vez in new[] { "sem cache", "com cache" })
+        {
+            var r = await c.GetAsync($"/p/car/{A}/laudo.pdf");
+            Assert.True(r.StatusCode == HttpStatusCode.OK, $"{vez}: {(int)r.StatusCode}");
+            Assert.Equal("application/pdf", r.Content.Headers.ContentType!.MediaType);
+        }
+    }
+
+    [Fact]
+    public async Task Imovel_cuja_geometria_vira_colecao_ao_ser_corrigida()
+    {
+        imoveis[A] = ComPonta;
+        var f = await Avaliador().Avaliar(A, true, default);
+        Assert.True(f!.AreaHa > 100);
+    }
+
+    [Theory]
+    [InlineData("ibama")]
+    [InlineData("cnfp")]
+    public async Task Carga_com_total_zero_mantem_a_base(string nome)
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        await Executar("""
+            insert into carta.cnfp_base (fid, atributos) values (-276, '{}') on conflict (fid) do nothing;
+            insert into carta.carga (base, registros, carregado_em) values ('cnfp', 276, now() - interval '60 days')
+              on conflict (base) do update set registros = 276, carregado_em = excluded.carregado_em;
+            update carta.carga set registros = 276 where base = 'ibama'
+            """);
+        try
+        {
+            using var http = new HttpClient(new Fixo("""{"count":0,"features":[]}"""));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => nome == "ibama"
+                ? Bases.CarregarIbama(site.Banco, http, default) : Bases.CarregarCnfp(site.Banco, http, default));
+            Assert.True(await Contar($"select count(*) from carta.{nome}_base") > 0);
+            Assert.Equal(276L, await Contar($"select registros::bigint from carta.carga where base = '{nome}'"));
+        }
+        finally { await Executar("delete from carta.cnfp_base where fid = -276; delete from carta.carga where base = 'cnfp'"); }
+    }
+
+    sealed class Fixo(string corpo) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct) => Task.FromResult(Json(corpo));
+    }
+
+    [Theory]
+    [InlineData("inpe")]
+    [InlineData("cnfp")]
+    [InlineData("ibama")]
+    public async Task Ficha_com_fonte_fora_nao_fica_no_cache(string fora)
+    {
+        inpeFora = fora == "inpe"; cnfpFora = fora == "cnfp";
+        if (fora == "ibama")
+        {
+            await Executar("update carta.carga set carregado_em = now() - interval '60 days' where base = 'ibama'");
+            site.Rede = (r, ct) => r.RequestUri!.Host == "pamgia.ibama.gov.br" ? throw new HttpRequestException("fora") : Responder(r, ct);
+        }
+        var f = await Avaliador().Avaliar(A, false, default);
+        Assert.Contains(f!.Checagens, c => c.Detalhe.Contains("indisponível agora"));
+        Assert.Equal(0L, await Contar($"select count(*) from carta.ficha where cod_imovel = '{A}'"));
+
+        // a fonte voltou: a consulta seguinte já sai completa e aí sim fica guardada
+        inpeFora = cnfpFora = false; site.Rede = Responder;
+        f = await Avaliador().Avaliar(A, false, default);
+        Assert.DoesNotContain(f!.Checagens, c => c.Detalhe.Contains("indisponível agora"));
+        Assert.Equal(1L, await Contar($"select count(*) from carta.ficha where cod_imovel = '{A}'"));
+    }
+
+    [Fact]
+    public async Task Consultar_o_vizinho_nao_apaga_o_embargo_do_mapa()
+    {
+        // o mesmo TAD em duas feições: uma sobre cada imóvel
+        await Embargo(1, "T276-V", QuadraA);
+        await Embargo(2, "T276-V", QuadraB);
+        await Avaliador().Avaliar(A, true, default);
+        await Avaliador().Avaliar(B, true, default);
+        // o contorno do embargo no mapa de A cobre o imóvel A
+        var mapa = JsonNode.Parse((await Avaliador().Mapa(A, default))!)!;
+        var embargo = mapa["features"]!.AsArray().Single(f => f!["properties"]!["nome"]!.ToString() == "TAD T276-V")!["geometry"]!.ToJsonString();
+        await using var cmd = site.Banco.CreateCommand(
+            "select st_area(st_intersection(geom, st_setsrid(st_geomfromgeojson($2), 4326))) / st_area(geom) from carta.imovel where cod_imovel = $1");
+        cmd.Parameters.AddWithValue(A);
+        cmd.Parameters.AddWithValue(embargo);
+        Assert.Equal(1.0, (double)(await cmd.ExecuteScalarAsync())!, 3);
+    }
+
+    [Fact]
+    public async Task Embargo_retirado_da_base_sai_do_mapa_na_nova_consulta()
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        await Embargo(2, "T276-2", QuadraA);
+        await Avaliador().Avaliar(A, true, default);
+        Assert.Equal(["TAD T276-1", "TAD T276-2"], Tads(await Avaliador().Mapa(A, default)));
+        await Executar("delete from carta.ibama_base where objectid = 2");
+        var f = await Avaliador().Avaliar(A, true, default);
+        Assert.Equal("impede", f!.Checagens.Single(c => c.Codigo == "embargo_ibama").Resultado);
+        Assert.Equal(["TAD T276-1"], Tads(await Avaliador().Mapa(A, default)));
+    }
+
+    [Fact]
+    public async Task Mapa_de_imovel_sem_geometria_responde_404()
+    {
+        imoveis[A] = null;
+        using var c = Cliente();
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync($"/p/car/{A}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync($"/p/car/{A}/mapa")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("2024-08-01", "01/08/2024")]
+    [InlineData("2024-08-01Z", "01/08/2024")]
+    [InlineData("2024-08-01T00:00:00Z", "01/08/2024")]
+    [InlineData(null, "—")]
+    [InlineData("sem data", "sem data")]
+    public void Data_do_laudo_nao_muda_de_dia_com_o_fuso(string? iso, string esperado) => Assert.Equal(esperado, Laudo.Data(iso));
+
+    [Fact]
+    public async Task Consulta_cancelada_pelo_cliente_nao_e_registrada_como_fonte_fora()
+    {
+        using var fim = new CancellationTokenSource();
+        site.Rede = (r, ct) =>
+        {
+            if (r.RequestUri!.Host != "terrabrasilis.dpi.inpe.br") return Responder(r, ct);
+            fim.Cancel();
+            throw new TaskCanceledException("cliente desistiu");
+        };
+        site.Logs.Clear();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Avaliador().Avaliar(A, true, fim.Token));
+        Assert.DoesNotContain(site.Logs, m => m.Contains("fora ao consultar"));
+    }
+
+    [Fact]
+    public async Task Renovar_so_vale_na_api_com_chave()
+    {
+        using var c = Cliente();
+        async Task<string> Quando(string q) => JsonNode.Parse(await c.GetStringAsync($"/p/car/{A}{q}"))!["consultadoEm"]!.ToString();
+        var primeira = await Quando("");
+        Assert.Equal(primeira, await Quando("?renovar=true"));
+    }
+
+    [Fact]
+    public async Task Cabecalho_do_cloudflare_so_vale_vindo_do_tunel_local()
+    {
+        async Task<int> Pedir(string origem, int i) => (await site.Server.SendAsync(h =>
+        {
+            h.Connection.RemoteIpAddress = IPAddress.Parse(origem);
+            h.Request.Method = "GET"; h.Request.Path = "/p/car/x";
+            h.Request.Headers["CF-Connecting-IP"] = $"10.27.6.{i}";
+        })).Response.StatusCode;
+        // de fora do túnel, trocar o cabeçalho não escapa do limite
+        for (var i = 1; i <= 20; i++) Assert.Equal(400, await Pedir("203.0.113.76", i));
+        Assert.Equal(429, await Pedir("203.0.113.76", 21));
+        // pelo túnel (local), cada cliente tem o seu limite
+        for (var i = 1; i <= 21; i++) Assert.Equal(400, await Pedir("127.0.0.1", 100 + i));
+    }
+}

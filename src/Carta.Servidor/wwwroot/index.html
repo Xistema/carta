@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CARta — consulta socioambiental do CAR</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="/lib/leaflet/leaflet.css">
 <link rel="stylesheet" href="/app.css">
 </head>
@@ -13,13 +14,20 @@
   <p>Impedimentos socioambientais do crédito rural (MCR, Cap. 2, Seção 9) a partir do código do CAR. Protótipo com dados públicos.</p>
 </header>
 <form id="f">
-  <input id="cod" aria-label="Código do CAR" placeholder="Código do CAR — ex.: MT-5107065-655CA720E95F404C86112F6F08E7E143" autocomplete="off" required>
-  <input id="doc" class="doc" aria-label="CPF ou CNPJ (opcional)" placeholder="CPF/CNPJ (opcional)" autocomplete="off">
+  <div class="campo">
+    <label for="cod">Código do CAR</label>
+    <input id="cod" placeholder="ex.: MT-5107065-655CA720E95F…" autocomplete="off" required>
+  </div>
+  <div class="campo doc">
+    <label for="doc">CPF ou CNPJ (opcional)</label>
+    <input id="doc" placeholder="ex.: 000.000.000-00" autocomplete="off" inputmode="numeric">
+  </div>
   <button id="b">Consultar</button>
 </form>
 <div id="erro" class="erro"></div>
 <main>
-  <div id="mapa"></div>
+  <!-- o mapa corta o que sai do quadro de propósito (arrastar e zoom): não é rolagem da página -->
+  <div id="mapa" data-xuix-rolagem="permitida"></div>
   <div class="cartao" id="ficha"><p class="vazio">Informe o código do imóvel no CAR.</p></div>
 </main>
 <script src="/lib/leaflet/leaflet.js"></script>

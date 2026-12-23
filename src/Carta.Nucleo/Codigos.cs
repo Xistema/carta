@@ -32,12 +32,19 @@ public static class DocumentoFiscal
     }
 
     /// <summary>CPF aparece como a Receita publica (***.456.789-**); CNPJ é de empresa e vai inteiro.</summary>
-    public static string? Mascarar(string? d) => d switch
+    /// Só os dígitos contam (a fonte pode mandar formatado); texto com dígitos fora de 11/14 não sai em claro.
+    public static string? Mascarar(string? texto)
     {
-        { Length: 11 } => $"***.{d[3..6]}.{d[6..9]}-**",
-        { Length: 14 } => $"{d[..2]}.{d[2..5]}.{d[5..8]}/{d[8..12]}-{d[12..]}",
-        _ => d,
-    };
+        if (texto is null) return null;
+        var d = new string(texto.Where(char.IsAsciiDigit).ToArray());
+        return d.Length switch
+        {
+            11 => $"***.{d[3..6]}.{d[6..9]}-**",
+            14 => $"{d[..2]}.{d[2..5]}.{d[5..8]}/{d[8..12]}-{d[12..]}",
+            0 => texto,
+            _ => "***",
+        };
+    }
 
     /// <summary>Para log e registro: CPF mascarado, CNPJ inteiro, qualquer outro texto vira só o tamanho (pode ser um CPF digitado errado).</summary>
     public static string ParaRegistro(string texto) =>

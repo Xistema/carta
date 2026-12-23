@@ -82,7 +82,12 @@ public sealed class FonteIbama(HttpClient http)
         p["f"] = "geojson";
         using var resp = await http.PostAsync(Caminho, new FormUrlEncodedContent(p), ct);
         resp.EnsureSuccessStatusCode();
-        var no = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct))!;
+        var corpo = await resp.Content.ReadAsStringAsync(ct);
+        if (!corpo.TrimStart().StartsWith('{'))
+            throw new FonteForaException("IBAMA: resposta fora do formato");
+        JsonNode no;
+        try { no = JsonNode.Parse(corpo)!; }
+        catch (System.Text.Json.JsonException) { throw new FonteForaException("IBAMA: resposta fora do formato"); }
         if (no["error"] is { } erro)
             throw new FonteForaException($"IBAMA: {erro["message"]}");
         var feicoes = no["features"]!.AsArray();

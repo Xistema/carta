@@ -39,6 +39,14 @@ public class DocumentoFiscalTests
     [Fact]
     public void Cnpj_sai_inteiro_formatado() => Assert.Equal("04.680.054/0001-04", DocumentoFiscal.Mascarar("04680054000104"));
 
+    [Theory]
+    [InlineData("529.982.247-25", "***.982.247-**")]
+    [InlineData(" 529 982 247 25 ", "***.982.247-**")]
+    [InlineData("5299822472", "***")]
+    [InlineData("sem documento", "sem documento")]
+    public void Mascara_cpf_formatado_ou_estranho_nunca_sai_em_claro(string entrada, string esperado) =>
+        Assert.Equal(esperado, DocumentoFiscal.Mascarar(entrada));
+
     [Fact]
     public void Registro_nunca_leva_cpf_inteiro()
     {

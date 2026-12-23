@@ -73,7 +73,7 @@ async function consultar(cod, doc) {
     const gj = await json(`/p/car/${c}/mapa`);
     desenharFicha(ficha, d);
     desenharMapa(gj);
-    history.replaceState(null, "", `?car=${c}${doc.trim() ? "&doc=" + encodeURIComponent(doc.trim()) : ""}`);
+    history.replaceState(null, "", `?car=${c}`);  // CPF/CNPJ nunca vai para a URL (histórico, CDN)
   } catch (e) {
     erro.textContent = e.message;
     document.getElementById("ficha").innerHTML = '<p class="vazio">Sem resultado.</p>';

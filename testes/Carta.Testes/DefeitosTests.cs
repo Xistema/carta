@@ -192,6 +192,33 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         Assert.Null(await Avaliador().Mapa(A, default));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("""{"type":"Polygon","coordinates":[[[-57,-10],[-56.995,-10],[-56.99,-10],[-57,-10]]]}""")]
+    public async Task Imovel_que_perde_a_geometria_nao_deixa_o_mapa_antigo(string? semArea)
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        await Avaliador().Avaliar(A, true, default);
+        Assert.NotNull(await Avaliador().Mapa(A, default));
+        imoveis[A] = semArea;
+        await Avaliador().Avaliar(A, true, default);
+        Assert.Null(await Avaliador().Mapa(A, default));
+    }
+
+    [Fact]
+    public async Task Total_embargado_nao_soma_o_que_so_encosta_na_divisa()
+    {
+        await Avaliador().Avaliar(A, true, default);
+        // quadrados de ~1 m2 (0,0001 ha), que a ficha não lista
+        static JsonNode Migalha(double x) => JsonNode.Parse(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $$"""{"type":"Polygon","coordinates":[[[{{x}},-9.995],[{{x + 0.000009}},-9.995],[{{x + 0.000009}},-9.994991],[{{x}},-9.994991],[{{x}},-9.995]]]}"""))!;
+        var (areas, total) = await Avaliador().GuardarEmbargos(A, [
+            ("T276-1", new JsonObject(), [JsonNode.Parse(Quadra(-57, -56.995))!]),
+            ("T276-2", new JsonObject(), [Migalha(-56.993)]),
+            ("T276-3", new JsonObject(), [Migalha(-56.992)])], default);
+        Assert.Equal(areas["T276-1"], total);
+    }
+
     [Fact]
     public async Task Consultar_o_vizinho_nao_apaga_o_embargo_do_mapa()
     {

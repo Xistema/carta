@@ -69,6 +69,7 @@ async function consultar(cod, doc) {
   const b = document.getElementById("b"), erro = document.getElementById("erro");
   b.disabled = true; erro.textContent = "";
   document.getElementById("ficha").innerHTML = '<p class="vazio">Consultando as bases…</p>';
+  desenharMapa(null); // o contorno da consulta anterior não pode ficar ao lado da ficha nova
   try {
     const c = encodeURIComponent(cod.trim());
     const [ficha, d] = await Promise.all([json(`/p/car/${c}`),

@@ -9,6 +9,9 @@ namespace Carta.Servidor;
 public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama ibama, FonteInpe inpe, FonteCnfp cnfp, ILogger<Avaliador> log)
 {
     static readonly System.Globalization.CultureInfo Br = new("pt-BR");
+    /// <summary>Embargo com até esta área dentro do imóvel só encosta na divisa: não entra na ficha nem no total.</summary>
+    const decimal AreaMinimaHa = 0.0001m;
+
     public async Task<Ficha?> Avaliar(string cod, bool renovar, CancellationToken ct)
     {
         if (!renovar && await FichaGuardada(cod, ct) is { } guardada)
@@ -19,7 +22,11 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         var p = imovel["properties"]!.AsObject();
         var geom = imovel["geometry"];
         decimal? area = geom is null ? null : await GuardarImovel(cod, p, geom, ct);
-        if (area is null) geom = null; // contorno sem área: nada cruzaria, e "não cruza" não pode virar "passa"
+        if (area is null)
+        {
+            geom = null; // contorno sem área: nada cruzaria, e "não cruza" não pode virar "passa"
+            await EsquecerImovel(cod, ct); // senão o mapa mostraria o contorno e os embargos de uma consulta antiga
+        }
 
         var dataCar = DateTimeOffset.Now.ToString("yyyy-MM-dd");
         // as consultas ao INPE são as mais lentas: saem em paralelo com o resto
@@ -101,7 +108,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         foreach (var (tad, a, _) in porTad)
         {
             var inter = areas.GetValueOrDefault(tad);
-            if (inter <= 0.0001m) continue; // só encosta na divisa
+            if (inter <= AreaMinimaHa) continue; // só encosta na divisa
             evid.Add(new JsonObject
             {
                 ["tad"] = tad,
@@ -363,8 +370,18 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         return (decimal?)await cmd.ExecuteScalarAsync(ct);
     }
 
+    async Task EsquecerImovel(string cod, CancellationToken ct)
+    {
+        await using var cmd = banco.CreateCommand("""
+            with e as (delete from carta.embargo_imovel where cod_imovel = $1)
+            delete from carta.imovel where cod_imovel = $1
+            """);
+        cmd.Parameters.AddWithValue(cod);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     /// <summary>Troca os embargos guardados do imóvel pelos da consulta atual (um TAD = a união das suas feições) e devolve os hectares
-    /// do imóvel cobertos por cada TAD e pela união de todos. A chave é (imóvel, TAD): a consulta só traz as feições que cruzam este
+    /// do imóvel cobertos por cada TAD e pela união dos que passam de AreaMinimaHa. A chave é (imóvel, TAD): a consulta só traz as feições que cruzam este
     /// imóvel, e guardar só pelo TAD deixaria a consulta de um imóvel apagar o embargo de outro. As áreas saem das geometrias
     /// recebidas, sem reler a tabela (carta.embargo_imovel, criada em db/base.sql).</summary>
     internal async Task<(Dictionary<string, decimal> PorTad, decimal Total)> GuardarEmbargos(string cod,
@@ -398,13 +415,15 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                 ins as (
                   insert into carta.embargo_imovel (cod_imovel, num_tad, atributos, geom) select $1, tad, a, geom from t),
                 c as (
-                  select t.tad, st_intersection(i.geom, t.geom) g from carta.imovel i, t where i.cod_imovel = $1)
-                select tad, coalesce(round((st_area(g::geography) / 10000)::numeric, 4), 0),
-                       (select coalesce(round((st_area(st_union(g)::geography) / 10000)::numeric, 4), 0) from c)
+                  select tad, g, coalesce(round((st_area(g::geography) / 10000)::numeric, 4), 0) ha
+                    from (select t.tad, st_intersection(i.geom, t.geom) g from carta.imovel i, t where i.cod_imovel = $1) x)
+                select tad, ha,
+                       (select coalesce(round((st_area(st_union(g)::geography) / 10000)::numeric, 4), 0) from c where ha > $3)
                   from c
                 """, con, tx);
             cmd.Parameters.AddWithValue(cod);
             cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, lista.ToJsonString());
+            cmd.Parameters.AddWithValue(AreaMinimaHa);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct)) { porTad[r.GetString(0)] = r.GetDecimal(1); total = r.GetDecimal(2); }
         }

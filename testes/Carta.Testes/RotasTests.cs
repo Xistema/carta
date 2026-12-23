@@ -80,7 +80,6 @@ public class RotasTests(Site site)
     [Theory]
     [InlineData("/p/car/MT-123")]
     [InlineData("/p/car/%27%20or%201%3D1--")]
-    [InlineData("/p/documento/123")]
     [InlineData("/p/car/MT-123/laudo.pdf")]
     public async Task Entrada_invalida_400(string url)
     {
@@ -88,11 +87,54 @@ public class RotasTests(Site site)
         Assert.Equal(HttpStatusCode.BadRequest, (await c.GetAsync(url)).StatusCode);
     }
 
+    static StringContent Corpo(string json) => new(json, Encoding.UTF8, "application/json");
+
+    [Theory]
+    [InlineData("{\"documento\":\"123\"}")]
+    [InlineData("{\"documento\":null}")]
+    [InlineData("{}")]
+    [InlineData("não é json")]
+    [InlineData("")]
+    public async Task Documento_invalido_no_post_400(string json)
+    {
+        using var c = Cliente();
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsync("/p/documento", Corpo(json))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Documento_sem_json_ou_grande_demais_400()
+    {
+        using var c = Cliente();
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsync("/p/documento", new StringContent(Cpf, Encoding.UTF8, "text/plain"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsync("/p/documento", Corpo($"{{\"documento\":\"{new string('1', 5000)}\"}}"))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Documento_no_painel_nao_aceita_get()
+    {
+        using var c = Cliente();
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync($"/p/documento/{Cpf}")).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await c.GetAsync("/p/documento")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Documento_na_api_aceita_post_e_get_com_chave()
+    {
+        var chave = await NovaChave(true, null);
+        using var c = Cliente();
+        c.DefaultRequestHeaders.Add("X-Api-Key", chave);
+        var post = await c.PostAsync("/v1/documento", Corpo($"{{\"documento\":\"{Cpf}\"}}"));
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.DoesNotContain(Cpf, await post.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync($"/v1/documento/{Cpf}")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsync("/v1/documento", Corpo("{}"))).StatusCode);
+    }
+
     [Fact]
     public async Task Cpf_sai_mascarado_na_resposta_no_registro_e_no_log()
     {
         using var c = Cliente();
-        var r = await c.GetAsync($"/p/documento/{Cpf}");
+        var r = await c.PostAsync("/p/documento", Corpo($"{{\"documento\":\"{Cpf}\"}}"));
         var corpo = await r.Content.ReadAsStringAsync();
         Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         Assert.Contains("***.982.247-**", corpo);

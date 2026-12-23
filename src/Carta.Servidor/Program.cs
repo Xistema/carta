@@ -4,7 +4,9 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Carta.Servidor;
+using Microsoft.AspNetCore.Http.Features;
 using Npgsql;
 
 // CARta: consulta pontual de conformidade socioambiental de imóvel rural (CAR) para crédito e fiscalização.
@@ -129,7 +131,7 @@ v1.AddEndpointFilter(async (ctx, next) =>
     http.Items["origem"] = "api";
     return await next(ctx);
 });
-MapearConsultas(v1);
+MapearConsultas(v1, comGetDocumento: true);
 
 // ---------- painel (sem chave, 20 consultas por minuto por IP) ----------
 var limites = new ConcurrentDictionary<string, (DateTime Janela, int N)>();
@@ -153,11 +155,12 @@ p.AddEndpointFilter(async (ctx, next) =>
     ctx.HttpContext.Items["origem"] = "painel";
     return await next(ctx);
 });
-MapearConsultas(p);
+MapearConsultas(p, comGetDocumento: false);
 
 app.Run();
 
-static void MapearConsultas(RouteGroupBuilder g)
+// comGetDocumento: só o /v1 mantém o GET com o documento na URL (compatibilidade); o painel (/p) só aceita POST
+static void MapearConsultas(RouteGroupBuilder g, bool comGetDocumento)
 {
     g.MapGet("/car/{cod}", async (string cod, bool? renovar, HttpContext http, Avaliador av, NpgsqlDataSource banco, CancellationToken ct) =>
     {
@@ -205,19 +208,34 @@ static void MapearConsultas(RouteGroupBuilder g)
         }
     });
 
-    g.MapGet("/documento/{doc}", async (string doc, HttpContext http, Documento d, NpgsqlDataSource banco, CancellationToken ct) =>
+    // o documento vai no corpo (POST) para não ficar em URL, histórico, log de proxy nem CDN
+    g.MapPost("/documento", async (HttpContext http, Documento d, NpgsqlDataSource banco, CancellationToken ct) =>
     {
-        if (DocumentoFiscal.Normalizar(doc) is not { } n)
-            return await Registrar(http, banco, "documento", "invalido", Results.BadRequest(new { erro = "CPF ou CNPJ inválido." }), 400);
-        var alvo = DocumentoFiscal.Mascarar(n)!;
-        try { return await Registrar(http, banco, "documento", alvo, Results.Json(await d.Consultar(n, ct), Json.Opcoes), 200); }
-        catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
-        {
-            Log(http).LogWarning(e, "Fonte fora em {Rota} (origem {Origem}, chave {Chave})", Rota(http), http.Items["origem"], http.Items["chave_id"] ?? "-");
-            return await Registrar(http, banco, "documento", alvo,
-                Results.Json(new { erro = "A base do IBAMA não respondeu agora." }, statusCode: 503), 503);
-        }
+        // o corpo legítimo é {"documento":"..."}: 1 KB sobra
+        if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } lim) lim.MaxRequestBodySize = 1024;
+        PedidoDocumento? pedido = null;
+        try { pedido = await http.Request.ReadFromJsonAsync<PedidoDocumento>(ct); }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or BadHttpRequestException) { }
+        return await ConsultarDocumento(pedido?.Documento ?? "", http, d, banco, ct);
     });
+
+    if (comGetDocumento)
+        g.MapGet("/documento/{doc}", (string doc, HttpContext http, Documento d, NpgsqlDataSource banco, CancellationToken ct) =>
+            ConsultarDocumento(doc, http, d, banco, ct));
+}
+
+static async Task<IResult> ConsultarDocumento(string doc, HttpContext http, Documento d, NpgsqlDataSource banco, CancellationToken ct)
+{
+    if (DocumentoFiscal.Normalizar(doc) is not { } n)
+        return await Registrar(http, banco, "documento", "invalido", Results.BadRequest(new { erro = "CPF ou CNPJ inválido." }), 400);
+    var alvo = DocumentoFiscal.Mascarar(n)!;
+    try { return await Registrar(http, banco, "documento", alvo, Results.Json(await d.Consultar(n, ct), Json.Opcoes), 200); }
+    catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
+    {
+        Log(http).LogWarning(e, "Fonte fora em {Rota} (origem {Origem}, chave {Chave})", Rota(http), http.Items["origem"], http.Items["chave_id"] ?? "-");
+        return await Registrar(http, banco, "documento", alvo,
+            Results.Json(new { erro = "A base do IBAMA não respondeu agora." }, statusCode: 503), 503);
+    }
 }
 
 // registro de consultas (LGPD): CPF vai mascarado
@@ -263,3 +281,6 @@ static string Conexao(WebApplicationBuilder b) =>
     : throw new InvalidOperationException("Falta ConnectionStrings__Carta (/etc/carta/servidor.env).");
 
 static ILogger Log(HttpContext http) => http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Carta");
+
+/// <summary>Corpo do POST /documento.</summary>
+record PedidoDocumento(string? Documento);

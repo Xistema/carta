@@ -9,11 +9,12 @@ L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/
   { maxZoom: 18, attribution: "Imagens © Esri" }).addTo(mapa);
 let camada = null;
 
-async function json(url) {
-  const r = await fetch(url);
-  const corpo = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(corpo.erro || `Erro ${r.status}`);
-  return corpo;
+async function json(url, corpo) {
+  const r = await fetch(url, corpo === undefined ? undefined
+    : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
+  const resp = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(resp.erro || `Erro ${r.status}`);
+  return resp;
 }
 
 function evidencias(c) {
@@ -69,7 +70,7 @@ async function consultar(cod, doc) {
   try {
     const c = encodeURIComponent(cod.trim());
     const [ficha, d] = await Promise.all([json(`/p/car/${c}`),
-      doc.trim() ? json(`/p/documento/${encodeURIComponent(doc.trim())}`) : Promise.resolve(null)]);
+      doc.trim() ? json("/p/documento", { documento: doc.trim() }) : Promise.resolve(null)]);
     const gj = await json(`/p/car/${c}/mapa`);
     desenharFicha(ficha, d);
     desenharMapa(gj);
@@ -87,6 +88,5 @@ document.getElementById("f").addEventListener("submit", ev => {
 const q = new URLSearchParams(location.search);
 if (q.get("car")) {
   document.getElementById("cod").value = q.get("car");
-  document.getElementById("doc").value = q.get("doc") || "";
-  consultar(q.get("car"), q.get("doc") || "");
+  consultar(q.get("car"), "");  // o CPF/CNPJ não é lido da URL
 }

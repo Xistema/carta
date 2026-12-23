@@ -35,7 +35,7 @@ Chave no cabeçalho `X-Api-Key` (guardada só como hash SHA-256 em `carta.chave`
 | `GET /v1/car/{cod}?renovar=true` | ficha JSON (cache de 24 h; `renovar` força nova consulta) |
 | `GET /v1/car/{cod}/mapa` | GeoJSON do imóvel e dos embargos |
 | `GET /v1/car/{cod}/laudo.pdf` | laudo em PDF |
-| `GET /v1/documento/{cpfCnpj}` | embargos do IBAMA e Cadastro de Empregadores do MTE em nome do documento (CPF mascarado na resposta) |
+| `POST /v1/documento` (corpo `{"documento":"..."}`; o `GET /v1/documento/{cpfCnpj}` segue por compatibilidade) | embargos do IBAMA e Cadastro de Empregadores do MTE em nome do documento (CPF mascarado na resposta) |
 | `GET /saude` | situação do serviço |
 
 Erros: `400` código ou documento inválido; `401` sem chave; `404` imóvel inexistente na base pública; `503` fonte pública fora do ar.

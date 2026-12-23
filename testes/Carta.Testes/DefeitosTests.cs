@@ -19,7 +19,8 @@ public class DefeitosTests(Site site) : IAsyncLifetime
     const string ComPonta = """{"type":"Polygon","coordinates":[[[-57,-10],[-56.99,-10],[-56.99,-9.99],[-56.99,-9.98],[-56.99,-9.99],[-57,-9.99],[-57,-10]]]}""";
 
     readonly Dictionary<string, string?> imoveis = new() { [A] = QuadraA, [B] = QuadraB };
-    bool inpeFora, cnfpFora;
+    bool inpeFora, cnfpFora, ibamaFora;
+    Action? aoChamarInpe;
 
     static string Quadra(double x0, double x1) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
         $$"""{"type":"Polygon","coordinates":[[[{{x0}},-10],[{{x1}},-10],[{{x1}},-9.99],[{{x0}},-9.99],[{{x0}},-10]]]}""");
@@ -57,8 +58,10 @@ public class DefeitosTests(Site site) : IAsyncLifetime
                  "municipio":"Teste","bioma":"1","modulos_rurais":1,"status_imovel":"AT","sobreposicao_area_embargada":0}}]}
                 """);
         }
+        if (r.RequestUri.Host == "terrabrasilis.dpi.inpe.br") Interlocked.Exchange(ref aoChamarInpe, null)?.Invoke();
         if (r.RequestUri.Host == "terrabrasilis.dpi.inpe.br" && inpeFora || r.RequestUri.Host == "mapas.florestal.gov.br" && cnfpFora)
             throw new HttpRequestException("fonte fora (simulada)");
+        if (ibamaFora && r.RequestUri.Host.Contains("ibama")) throw new HttpRequestException("fonte fora (simulada)");
         return Json("""{"features":[]}""");
     }
 
@@ -203,6 +206,41 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         imoveis[A] = semArea;
         await Avaliador().Avaliar(A, true, default);
         Assert.Null(await Avaliador().Mapa(A, default));
+    }
+
+    [Fact]
+    public async Task Consulta_simultanea_sem_geometria_nao_esconde_o_embargo()
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        // o INPE é chamado com o contorno já guardado e antes da checagem dos embargos: a outra consulta corre inteira nesse meio
+        var correu = false;
+        aoChamarInpe = () =>
+        {
+            imoveis[A] = null;
+            Task.Run(() => Avaliador().Avaliar(A, true, default)).GetAwaiter().GetResult();
+            imoveis[A] = QuadraA;
+            correu = true;
+        };
+        var ficha = await Avaliador().Avaliar(A, true, default);
+        Assert.True(correu);
+        Assert.Equal("impedido", ficha!.Resultado);
+    }
+
+    [Fact]
+    public async Task Mapa_so_mostra_o_embargo_que_esta_na_ficha()
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        await Embargo(2, "T276-2", Quadra(-56.99, -56.985)); // só encosta na divisa de A
+        var ficha = await Avaliador().Avaliar(A, true, default);
+        Assert.Contains("1 embargo(s)", ficha!.Checagens.Single(c => c.Codigo == "embargo_ibama").Detalhe);
+        Assert.Equal(["TAD T276-1"], Tads(await Avaliador().Mapa(A, default)));
+
+        // base local vencida e IBAMA fora: a ficha não lista embargo, e o mapa não pode mostrar o da consulta anterior
+        await Executar("update carta.carga set carregado_em = now() - interval '30 days' where base = 'ibama'");
+        ibamaFora = true;
+        ficha = await Avaliador().Avaliar(A, true, default);
+        Assert.True(ficha!.Checagens.Single(c => c.Codigo == "embargo_ibama").FonteFora);
+        Assert.Empty(Tads(await Avaliador().Mapa(A, default)));
     }
 
     [Fact]

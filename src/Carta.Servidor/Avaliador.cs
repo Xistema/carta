@@ -22,11 +22,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         var p = imovel["properties"]!.AsObject();
         var geom = imovel["geometry"];
         decimal? area = geom is null ? null : await GuardarImovel(cod, p, geom, ct);
-        if (area is null)
-        {
-            geom = null; // contorno sem área: nada cruzaria, e "não cruza" não pode virar "passa"
-            await EsquecerImovel(cod, ct); // senão o mapa mostraria o contorno e os embargos de uma consulta antiga
-        }
+        if (area is null) geom = null; // contorno sem área: nada cruzaria, e "não cruza" não pode virar "passa"
 
         var dataCar = DateTimeOffset.Now.ToString("yyyy-MM-dd");
         // as consultas ao INPE são as mais lentas: saem em paralelo com o resto
@@ -370,16 +366,6 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         return (decimal?)await cmd.ExecuteScalarAsync(ct);
     }
 
-    async Task EsquecerImovel(string cod, CancellationToken ct)
-    {
-        await using var cmd = banco.CreateCommand("""
-            with e as (delete from carta.embargo_imovel where cod_imovel = $1)
-            delete from carta.imovel where cod_imovel = $1
-            """);
-        cmd.Parameters.AddWithValue(cod);
-        await cmd.ExecuteNonQueryAsync(ct);
-    }
-
     /// <summary>Troca os embargos guardados do imóvel pelos da consulta atual (um TAD = a união das suas feições) e devolve os hectares
     /// do imóvel cobertos por cada TAD e pela união dos que passam de AreaMinimaHa. A chave é (imóvel, TAD): a consulta só traz as feições que cruzam este
     /// imóvel, e guardar só pelo TAD deixaria a consulta de um imóvel apagar o embargo de outro. As áreas saem das geometrias
@@ -467,20 +453,23 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         return await cmd.ExecuteScalarAsync(ct) is decimal d ? d : 0;
     }
 
-    /// <summary>Contorno do imóvel e dos embargos guardados, para o mapa do painel; null se o imóvel não foi guardado (não
-    /// consultado ou sem geometria na fonte).</summary>
+    /// <summary>Contorno do imóvel e dos embargos listados na ficha guardada, para o mapa do painel; null se não há ficha ou se ela
+    /// saiu sem geometria. O contorno de uma consulta anterior pode continuar em carta.imovel: apagá-lo faria outra consulta em
+    /// andamento do mesmo imóvel não achar embargo nenhum. Por isso quem decide o que aparece é a ficha.</summary>
     public async Task<string?> Mapa(string cod, CancellationToken ct)
     {
         await using var cmd = banco.CreateCommand("""
+            with ficha as (select ficha from carta.ficha where cod_imovel = $1 and ficha->>'areaHa' is not null)
             select json_build_object('type', 'FeatureCollection', 'features', json_agg(f))::text from (
               select json_build_object('type', 'Feature', 'geometry', st_asgeojson(i.geom, 6)::json,
                      'properties', json_build_object('tipo', 'imovel', 'nome', i.cod_imovel)) f
-                from carta.imovel i where i.cod_imovel = $1
+                from carta.imovel i, ficha where i.cod_imovel = $1
               union all
               select json_build_object('type', 'Feature', 'geometry', st_asgeojson(st_intersection(e.geom, st_expand(i.geom, 0.05)), 6)::json,
                      'properties', json_build_object('tipo', 'embargo', 'nome', 'TAD ' || e.num_tad))
-                from carta.imovel i join carta.embargo_imovel e on e.cod_imovel = i.cod_imovel and st_intersects(e.geom, i.geom)
-               where i.cod_imovel = $1) x
+                from carta.imovel i join carta.embargo_imovel e on e.cod_imovel = i.cod_imovel and st_intersects(e.geom, i.geom), ficha
+               where i.cod_imovel = $1
+                 and jsonb_path_query_array(ficha.ficha, '$.checagens[*] ? (@.codigo == "embargo_ibama").evidencias[*].tad') ? e.num_tad) x
             having count(*) > 0
             """);
         cmd.Parameters.AddWithValue(cod);

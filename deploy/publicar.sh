@@ -48,13 +48,13 @@ if [ -n "$(tr -d '[:space:]' <<<"$falta")" ]; then
   [ $ensaio = 1 ] || exit 1
 fi
 
-# 1. testes (rotas e segurança contra o carta_test do pg-dev: sem banco de teste não publica)
+# 1. testes (rotas e segurança contra o carta_test do pg-dev: sem banco de teste não publica) — com ~/bin/trava-banco (regra 23/12: um teste por vez no carta_test)
 if [[ -z "${CARTA_BANCO_TESTE:-}" && -r "$HOME/.config/carta/banco-teste" ]]; then
   CARTA_BANCO_TESTE="$(cat "$HOME/.config/carta/banco-teste")"; export CARTA_BANCO_TESTE
 fi
 [ -n "${CARTA_BANCO_TESTE:-}" ] || { echo "sem CARTA_BANCO_TESTE: os testes de rotas e de segurança não rodariam; não publica" >&2; exit 1; }
 "$DOTNET" build "$raiz/Carta.slnx" --nologo -v q
-"$DOTNET" test "$raiz/Carta.slnx" --no-build --nologo -v q
+"$HOME/bin/trava-banco" carta_test "$DOTNET" test "$raiz/Carta.slnx" --no-build --nologo -v q
 
 # 2. revisão do Neon (máx. 2 rodadas por publicação). Crítico segura; "fora do formato" = sem revisão = não publica
 rc=0; saida_neon=$("$NEON" --repo "$raiz" "$base" "$alvo") || rc=$?

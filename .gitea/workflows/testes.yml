@@ -1,6 +1,6 @@
 # Testes a cada envio, no executor da rede interna (runs-on: xistema; dotnet no host).
 # Checkout pelo endereço interno do Gitea (variável GIT_INTERNO do repositório): o endereço público passa pelo Cloudflare Access.
-# Banco de teste: segredo CARTA_BANCO_TESTE (conexão completa com o carta_test do pg-dev); nada de endereço ou senha aqui.
+# Banco de teste: segredo CARTA_BANCO_TESTE (conexão completa com o carta_test_ci do pg-dev; regra 23/12: o CI tem banco próprio); nada de endereço ou senha aqui.
 name: testes
 on:
   push:

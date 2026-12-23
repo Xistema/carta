@@ -42,6 +42,7 @@ public class DefeitosTests(Site site) : IAsyncLifetime
     {
         await Executar("truncate carta.ibama_base");
         await Executar($"delete from carta.ficha where cod_imovel in ('{A}', '{B}')");
+        await Executar($"delete from carta.embargo_imovel where cod_imovel in ('{A}', '{B}')");
         await Executar($"delete from carta.imovel where cod_imovel in ('{A}', '{B}')");
     }
 
@@ -145,7 +146,7 @@ public class DefeitosTests(Site site) : IAsyncLifetime
     [InlineData("inpe")]
     [InlineData("cnfp")]
     [InlineData("ibama")]
-    public async Task Ficha_com_fonte_fora_nao_fica_no_cache(string fora)
+    public async Task Ficha_com_fonte_fora_vale_so_alguns_minutos(string fora)
     {
         inpeFora = fora == "inpe"; cnfpFora = fora == "cnfp";
         if (fora == "ibama")
@@ -155,13 +156,40 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         }
         var f = await Avaliador().Avaliar(A, false, default);
         Assert.Contains(f!.Checagens, c => c.Detalhe.Contains("indisponível agora"));
-        Assert.Equal(0L, await Contar($"select count(*) from carta.ficha where cod_imovel = '{A}'"));
+        // o laudo pedido em seguida sai da mesma ficha, sem repetir as consultas às fontes
+        Assert.Equal(f.ConsultadoEm, (await Avaliador().Avaliar(A, false, default))!.ConsultadoEm, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(1L, await Contar($"select count(*) from carta.ficha where cod_imovel = '{A}' and valida_ate between now() and now() + interval '10 minutes'"));
 
-        // a fonte voltou: a consulta seguinte já sai completa e aí sim fica guardada
+        // a fonte voltou: passados os minutos, a consulta sai completa e vale o dia
         inpeFora = cnfpFora = false; site.Rede = Responder;
+        await Executar($"update carta.ficha set valida_ate = now() where cod_imovel = '{A}'");
         f = await Avaliador().Avaliar(A, false, default);
         Assert.DoesNotContain(f!.Checagens, c => c.Detalhe.Contains("indisponível agora"));
-        Assert.Equal(1L, await Contar($"select count(*) from carta.ficha where cod_imovel = '{A}'"));
+        Assert.Equal(1L, await Contar($"select count(*) from carta.ficha where cod_imovel = '{A}' and valida_ate > now() + interval '23 hours'"));
+    }
+
+    [Fact]
+    public async Task Ficha_guardada_pela_versao_anterior_e_refeita_e_o_mapa_traz_o_embargo()
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        await Avaliador().Avaliar(A, true, default);
+        await Executar($"delete from carta.embargo_imovel where cod_imovel = '{A}'; update carta.ficha set valida_ate = null where cod_imovel = '{A}'");
+        await Avaliador().Avaliar(A, false, default);
+        Assert.Equal(["TAD T276-1"], Tads(await Avaliador().Mapa(A, default)));
+    }
+
+    [Fact]
+    public async Task Imovel_com_contorno_sem_area_nao_sai_como_sem_impedimento()
+    {
+        // anel que vai e volta pela mesma linha: ao ser corrigido não sobra polígono
+        imoveis[A] = """{"type":"Polygon","coordinates":[[[-57,-10],[-56.99,-10],[-57,-10],[-57,-10]]]}""";
+        await Embargo(1, "T276-1", QuadraA);
+        var f = await Avaliador().Avaliar(A, true, default);
+        Assert.Null(f!.AreaHa);
+        Assert.Equal("conferir", f.Resultado);
+        foreach (var c in f.Checagens.Where(c => c.Codigo is "embargo_ibama" or "prodes" or "deter" or "florestas_publicas"))
+            Assert.NotEqual("passa", c.Resultado);
+        Assert.Null(await Avaliador().Mapa(A, default));
     }
 
     [Fact]

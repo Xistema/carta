@@ -65,6 +65,8 @@ create table if not exists carta.ficha (
     ficha        jsonb not null,
     gerada_em    timestamptz not null default now()
 );
+-- até quando a ficha vale; sem valor (gravada antes desta coluna existir) = refeita na próxima consulta
+alter table carta.ficha add column if not exists valida_ate timestamptz;
 
 -- chaves de API: só o hash SHA-256
 create table if not exists carta.chave (

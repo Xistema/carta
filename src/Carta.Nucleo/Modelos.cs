@@ -7,7 +7,7 @@ namespace Carta.Nucleo;
 public sealed record Checagem(string Codigo, string Titulo, string Resultado, string Detalhe, string Fonte, string? Link,
     string? DataBase, JsonNode? Evidencias = null)
 {
-    /// <summary>A fonte não respondeu e a checagem saiu incompleta: a ficha não vai para o cache. Não aparece na resposta.</summary>
+    /// <summary>A fonte não respondeu e a checagem saiu incompleta: a ficha vale poucos minutos no cache. Não aparece na resposta.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool FonteFora { get; init; }
 }

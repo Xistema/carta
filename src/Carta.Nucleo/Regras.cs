@@ -11,6 +11,8 @@ public static class Regras
 
     /// <summary>Tempo que a ficha fica guardada antes de consultar as fontes de novo.</summary>
     public static readonly TimeSpan Validade = TimeSpan.FromHours(24);
+    /// <summary>Validade da ficha feita com alguma fonte fora do ar: o bastante para o laudo sair igual à tela e não repetir as consultas.</summary>
+    public static readonly TimeSpan ValidadeIncompleta = TimeSpan.FromMinutes(5);
 
     /// <summary>Situação da inscrição no CAR (campo status_imovel do SICAR).</summary>
     public static (string Resultado, string Texto) SituacaoCar(string? status) => status switch

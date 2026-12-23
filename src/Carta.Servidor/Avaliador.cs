@@ -19,6 +19,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         var p = imovel["properties"]!.AsObject();
         var geom = imovel["geometry"];
         decimal? area = geom is null ? null : await GuardarImovel(cod, p, geom, ct);
+        if (area is null) geom = null; // contorno sem área: nada cruzaria, e "não cruza" não pode virar "passa"
 
         var dataCar = DateTimeOffset.Now.ToString("yyyy-MM-dd");
         // as consultas ao INPE são as mais lentas: saem em paralelo com o resto
@@ -51,8 +52,8 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             p["modulos_rurais"]?.GetValue<int>(), area, Texto(p, "status_imovel") ?? "", Texto(p, "situacao_analise"),
             resultado, resumo, checagens, checagens.Where(c => c.Resultado == "sem_dado").Select(c => c.Titulo).ToList(),
             Regras.Referencia, DateTimeOffset.Now);
-        // com fonte fora a ficha sai incompleta: guardada, ela esconderia a volta da fonte por 24 h
-        if (!checagens.Any(c => c.FonteFora)) await GuardarFicha(ficha, ct);
+        // com fonte fora a ficha sai incompleta: guardada pelo dia, ela esconderia a volta da fonte
+        await GuardarFicha(ficha, checagens.Any(c => c.FonteFora) ? Regras.ValidadeIncompleta : Regras.Validade, ct);
         return ficha;
     }
 
@@ -327,29 +328,31 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
 
     async Task<Ficha?> FichaGuardada(string cod, CancellationToken ct)
     {
-        await using var cmd = banco.CreateCommand("select ficha::text from carta.ficha where cod_imovel = $1 and gerada_em > now() - $2");
+        await using var cmd = banco.CreateCommand("select ficha::text from carta.ficha where cod_imovel = $1 and valida_ate > now()");
         cmd.Parameters.AddWithValue(cod);
-        cmd.Parameters.AddWithValue(Regras.Validade);
         return await cmd.ExecuteScalarAsync(ct) is string s ? JsonSerializer.Deserialize<Ficha>(s, Json.Opcoes) : null;
     }
 
-    async Task GuardarFicha(Ficha f, CancellationToken ct)
+    async Task GuardarFicha(Ficha f, TimeSpan validade, CancellationToken ct)
     {
         await using var cmd = banco.CreateCommand("""
-            insert into carta.ficha (cod_imovel, ficha) values ($1, $2)
-            on conflict (cod_imovel) do update set ficha = excluded.ficha, gerada_em = now()
+            insert into carta.ficha (cod_imovel, ficha, valida_ate) values ($1, $2, now() + $3)
+            on conflict (cod_imovel) do update set ficha = excluded.ficha, gerada_em = now(), valida_ate = excluded.valida_ate
             """);
         cmd.Parameters.AddWithValue(f.CodImovel);
         cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, JsonSerializer.Serialize(f, Json.Opcoes));
+        cmd.Parameters.AddWithValue(validade);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    /// <summary>Guarda o contorno do imóvel e devolve a área em hectares; null (e nada guardado) se, corrigido, ele não tiver área.</summary>
     async Task<decimal?> GuardarImovel(string cod, JsonObject p, JsonNode geom, CancellationToken ct)
     {
         await using var cmd = banco.CreateCommand("""
             insert into carta.imovel (cod_imovel, propriedades, geom, area_ha)
             select $1, $2, g, round((st_area(g::geography) / 10000)::numeric, 4)
               from (select st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson($3), 4326)), 3))::geometry(MultiPolygon, 4326) g) x
+             where round((st_area(g::geography) / 10000)::numeric, 4) > 0
             on conflict (cod_imovel) do update
                set propriedades = excluded.propriedades, geom = excluded.geom, area_ha = excluded.area_ha, buscado_em = now()
             returning area_ha
@@ -363,7 +366,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
     /// <summary>Troca os embargos guardados do imóvel pelos da consulta atual (um TAD = a união das suas feições) e devolve os hectares
     /// do imóvel cobertos por cada TAD e pela união de todos. A chave é (imóvel, TAD): a consulta só traz as feições que cruzam este
     /// imóvel, e guardar só pelo TAD deixaria a consulta de um imóvel apagar o embargo de outro. As áreas saem das geometrias
-    /// recebidas, sem reler a tabela.</summary>
+    /// recebidas, sem reler a tabela (carta.embargo_imovel, criada em db/base.sql).</summary>
     internal async Task<(Dictionary<string, decimal> PorTad, decimal Total)> GuardarEmbargos(string cod,
         IReadOnlyCollection<(string Tad, JsonObject A, List<JsonNode> Geoms)> embargos, CancellationToken ct)
     {

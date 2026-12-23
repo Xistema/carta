@@ -137,6 +137,8 @@ dl { display:grid; grid-template-columns: minmax(0, 130px) minmax(0, 1fr); gap:3
 dt { color:var(--xuix-cor-texto-secundario); }
 table { width:100%; border-collapse:collapse; font-size:.8125rem; margin-top:var(--xuix-esp-2); }
 th, td { text-align:left; padding:6px 5px; border-bottom:1px solid var(--xuix-cor-borda); vertical-align:top; }
+/* overflow-wrap:anywhere do cartão deixava esta coluna encolher e partia as palavras ("Imped/e") */
+th:nth-child(2), td:nth-child(2) { white-space:nowrap; }
 .impede { color:var(--xuix-cor-erro); font-weight:600; } .conferir { color:var(--xuix-cor-atencao); font-weight:600; }
 .passa { color:var(--xuix-cor-sucesso); font-weight:600; } .sem_dado { color:var(--xuix-cor-texto-secundario); font-weight:600; }
 .fonte { color:var(--xuix-cor-texto-secundario); font-size:.75rem; }

@@ -1,0 +1,30 @@
+# Testes a cada envio, no executor da rede interna (runs-on: xistema; dotnet no host).
+# Checkout pelo endereço interno do Gitea (variável GIT_INTERNO do repositório): o endereço público passa pelo Cloudflare Access.
+# Banco de teste: segredo CARTA_BANCO_TESTE (conexão completa com o carta_test do pg-dev); nada de endereço ou senha aqui.
+name: testes
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  testes:
+    runs-on: xistema
+    env:
+      CARTA_BANCO_TESTE: ${{ secrets.CARTA_BANCO_TESTE }}
+    steps:
+      - name: Baixar o código
+        env:
+          TOKEN: ${{ gitea.token }}
+        run: |
+          git init -q .
+          git remote add origin "${{ vars.GIT_INTERNO }}/${{ gitea.repository }}.git"
+          git -c http.extraHeader="Authorization: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            fetch -q --depth=1 origin "${{ gitea.sha }}"
+          git checkout -q FETCH_HEAD
+          git log --oneline -1
+
+      - name: Compilar
+        run: dotnet build Carta.slnx --nologo -v q
+
+      - name: Testes (regras, rotas e segurança no carta_test do pg-dev)
+        run: dotnet test Carta.slnx --no-build --nologo -v q

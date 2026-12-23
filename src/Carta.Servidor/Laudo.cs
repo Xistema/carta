@@ -1,9 +1,10 @@
+using Carta.Nucleo;
 using System.Globalization;
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
 
-namespace Carta.Api;
+namespace Carta.Servidor;
 
 /// <summary>Laudo em PDF da ficha: resultado, cada checagem com fonte e data da base, e as ressalvas.</summary>
 public static class Laudo

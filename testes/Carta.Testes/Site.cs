@@ -1,0 +1,74 @@
+using System.Collections.Concurrent;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+
+namespace Carta.Testes;
+
+/// <summary>Servidor de teste contra o banco carta_test do pg-dev. Nenhuma chamada sai para a internet: todo HttpClient recusa.
+/// Conexão: variável CARTA_BANCO_TESTE (CI) ou o arquivo ~/.config/carta/banco-teste (fora do repositório).</summary>
+public sealed class Site : WebApplicationFactory<Program>, IAsyncLifetime
+{
+    public static readonly string Conexao = MontarConexao();
+    public readonly ConcurrentQueue<string> Logs = new();
+    public NpgsqlDataSource Banco { get; } = NpgsqlDataSource.Create(Conexao);
+
+    static string MontarConexao()
+    {
+        if (Environment.GetEnvironmentVariable("CARTA_BANCO_TESTE") is { Length: > 0 } c) return c;
+        var arq = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config/carta/banco-teste");
+        if (!File.Exists(arq))
+            throw new InvalidOperationException("Defina CARTA_BANCO_TESTE (conexão com o carta_test do pg-dev) para rodar os testes de rotas.");
+        return File.ReadAllText(arq).Trim();
+    }
+
+    protected override void ConfigureWebHost(IWebHostBuilder b)
+    {
+        b.UseEnvironment("Production");
+        b.UseSetting("ConnectionStrings:Carta", Conexao);
+        b.ConfigureLogging(l => l.AddProvider(new Coletor(Logs)));
+        b.ConfigureTestServices(s =>
+            s.ConfigureHttpClientDefaults(h => h.ConfigurePrimaryHttpMessageHandler(() => new SemRede())));
+    }
+
+    public async Task InitializeAsync()
+    {
+        var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "base.sql"));
+        await using (var cmd = Banco.CreateCommand(sql)) await cmd.ExecuteNonQueryAsync();
+        await using var limpa = Banco.CreateCommand(
+            "truncate carta.consulta, carta.chave restart identity cascade; truncate carta.ibama_base, carta.mte_empregador; "
+            + "insert into carta.carga (base, registros) values ('ibama', 0) on conflict (base) do update set carregado_em = now()");
+        await limpa.ExecuteNonQueryAsync();
+    }
+
+    async Task IAsyncLifetime.DisposeAsync()
+    {
+        await Banco.DisposeAsync();
+        await base.DisposeAsync();
+    }
+
+    sealed class SemRede : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct) =>
+            throw new HttpRequestException($"teste sem rede: {r.RequestUri?.Host}");
+    }
+
+    sealed class Coletor(ConcurrentQueue<string> fila) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string categoria) => new L(fila);
+        public void Dispose() { }
+        sealed class L(ConcurrentQueue<string> fila) : ILogger
+        {
+            public IDisposable? BeginScope<T>(T s) where T : notnull => null;
+            public bool IsEnabled(LogLevel n) => true;
+            public void Log<T>(LogLevel n, EventId id, T s, Exception? e, Func<T, Exception?, string> f) =>
+                fila.Enqueue(f(s, e) + " " + e);
+        }
+    }
+}
+
+[CollectionDefinition("site")]
+public class ColecaoSite : ICollectionFixture<Site>;

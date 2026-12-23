@@ -1,39 +1,14 @@
+using Carta.Nucleo;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Npgsql;
 using NpgsqlTypes;
 
-namespace Carta.Api;
+namespace Carta.Servidor;
 
-/// <summary>Resultado de uma checagem: passa, impede, conferir (precisa de olho humano) ou sem_dado (base ainda não carregada).</summary>
-public sealed record Checagem(string Codigo, string Titulo, string Resultado, string Detalhe, string Fonte, string? Link,
-    string? DataBase, JsonNode? Evidencias = null);
-
-public sealed record Ficha(
-    string CodImovel, string Uf, string Municipio, string? Bioma, int? ModulosFiscais, decimal? AreaHa,
-    string Status, string? SituacaoAnalise,
-    string Resultado, string Resumo, IReadOnlyList<Checagem> Checagens, IReadOnlyList<string> NaoVerificados,
-    string Referencia, DateTimeOffset ConsultadoEm);
-
-public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama ibama, FonteInpe inpe, FonteCnfp cnfp, ILogger<Avaliador> log)
+public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama ibama, FonteInpe inpe, FonteCnfp cnfp, ILogger<Avaliador> log)
 {
     static readonly System.Globalization.CultureInfo Br = new("pt-BR");
-    public static readonly TimeSpan Validade = TimeSpan.FromHours(24);
-
-    // Referência normativa: os números dos itens ainda não foram conferidos no texto do BCB, por isso não aparecem aqui.
-    public const string Referencia = "Manual de Crédito Rural (MCR), Capítulo 2, Seção 9 — impedimentos sociais, ambientais e climáticos";
-
-    [GeneratedRegex("^[A-Z]{2}-[0-9]{7}-[0-9A-F]{32}$")]
-    private static partial Regex FormatoCar();
-
-    /// <summary>Normaliza o código do CAR (aceita com pontos e minúsculas). Null se o formato não confere.</summary>
-    public static string? Normalizar(string cod)
-    {
-        var c = cod.Trim().ToUpperInvariant().Replace(".", "").Replace(" ", "");
-        return FormatoCar().IsMatch(c) ? c : null;
-    }
-
     public async Task<Ficha?> Avaliar(string cod, bool renovar, CancellationToken ct)
     {
         if (!renovar && await FichaGuardada(cod, ct) is { } guardada)
@@ -47,7 +22,7 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
 
         var dataCar = DateTimeOffset.Now.ToString("yyyy-MM-dd");
         // as consultas ao INPE são as mais lentas: saem em paralelo com o resto
-        var bioma = Bioma(Texto(p, "bioma"));
+        var bioma = Regras.Bioma(Texto(p, "bioma"));
         var prodes = ChecarInpe(cod, bioma, geom, "prodes", ct);
         var deter = ChecarInpe(cod, bioma, geom, "deter", ct);
         var checagens = new List<Checagem>
@@ -70,18 +45,12 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
                 "MTE — Cadastro de Empregadores", "https://www.gov.br/trabalho-e-emprego/", null),
         };
 
-        var impede = checagens.Where(c => c.Resultado == "impede").ToList();
-        var conferir = checagens.Where(c => c.Resultado == "conferir").ToList();
-        var (resultado, resumo) = impede.Count > 0
-            ? ("impedido", "Motivo: " + string.Join("; ", impede.Select(c => c.Titulo)) + ".")
-            : conferir.Count > 0
-                ? ("conferir", "Sem impedimento automático; conferir: " + string.Join("; ", conferir.Select(c => c.Titulo)) + ".")
-                : ("apto", "Sem impedimento nas checagens disponíveis.");
+        var (resultado, resumo) = Regras.Resultado(checagens);
 
         var ficha = new Ficha(cod, Texto(p, "uf") ?? cod[..2], Texto(p, "municipio") ?? "", bioma,
             p["modulos_rurais"]?.GetValue<int>(), area, Texto(p, "status_imovel") ?? "", Texto(p, "situacao_analise"),
             resultado, resumo, checagens, checagens.Where(c => c.Resultado == "sem_dado").Select(c => c.Titulo).ToList(),
-            Referencia, DateTimeOffset.Now);
+            Regras.Referencia, DateTimeOffset.Now);
         await GuardarFicha(ficha, ct);
         return ficha;
     }
@@ -90,14 +59,7 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
     {
         var s = Texto(p, "status_imovel");
         var analise = Texto(p, "situacao_analise");
-        var (res, txt) = s switch
-        {
-            "AT" => ("passa", "CAR ativo"),
-            "PE" => ("conferir", "CAR pendente"),
-            "SU" => ("impede", "CAR suspenso"),
-            "CA" => ("impede", "CAR cancelado"),
-            _ => ("conferir", $"situação '{s}' não reconhecida"),
-        };
+        var (res, txt) = Regras.SituacaoCar(s);
         return new("situacao_car", "Situação da inscrição no CAR", res,
             txt + (analise is null ? "" : $"; análise: {analise}") + ".", FonteCar.Nome, FonteCar.Link, data);
     }
@@ -138,7 +100,7 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
                 ["infracao"] = Texto(a, "des_infracao"),
                 ["processo"] = Texto(a, "num_processo"),
                 ["embargado"] = Texto(a, "nome_embargado"),
-                ["documento"] = Documento.Mascarar(Texto(a, "cpf_cnpj_embargado")),
+                ["documento"] = DocumentoFiscal.Mascarar(Texto(a, "cpf_cnpj_embargado")),
                 ["areaEmbargadaHa"] = Numero(a, "qtd_area_embargada"),
                 ["sobreposicaoHa"] = inter,
             });
@@ -161,7 +123,7 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
             : ("deter", "Alertas de desmatamento (DETER)", FonteInpe.NomeDeter);
         Checagem SemDado(string motivo) => new(codigo, titulo, "sem_dado", motivo, fonte, FonteInpe.Link, null);
 
-        var camada = prodes ? FonteInpe.CamadaProdes(bioma) : FonteInpe.CamadaDeter(bioma);
+        var camada = prodes ? Regras.CamadaProdes(bioma) : Regras.CamadaDeter(bioma);
         if (geom is null) return SemDado("Sem geometria do imóvel para cruzar com a base do INPE.");
         if (camada is null)
             return SemDado(bioma is null || !prodes
@@ -349,7 +311,7 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
     {
         await using var cmd = banco.CreateCommand("select ficha::text from carta.ficha where cod_imovel = $1 and gerada_em > now() - $2");
         cmd.Parameters.AddWithValue(cod);
-        cmd.Parameters.AddWithValue(Validade);
+        cmd.Parameters.AddWithValue(Regras.Validade);
         return await cmd.ExecuteScalarAsync(ct) is string s ? JsonSerializer.Deserialize<Ficha>(s, Json.Opcoes) : null;
     }
 
@@ -455,12 +417,4 @@ public sealed partial class Avaliador(NpgsqlDataSource banco, FonteCar car, Font
 
     static string? Texto(JsonObject o, string k) => o[k] is JsonValue v && v.ToString() is { Length: > 0 } s ? s : null;
     static decimal Numero(JsonObject o, string k) => o[k] is JsonValue v && v.TryGetValue<double>(out var d) ? Math.Round((decimal)d, 4) : 0;
-
-    // códigos de bioma do SICAR, conferidos por amostra em 19/12/2026: Manaus 1, Rio Verde/GO 2, Curitiba e Campinas 3,
-    // Quixadá/CE 4, Bagé/RS 5, Corumbá/MS 6 (29 de 30)
-    static string? Bioma(string? c) => c switch
-    {
-        "1" => "Amazônia", "2" => "Cerrado", "3" => "Mata Atlântica", "4" => "Caatinga", "5" => "Pampa", "6" => "Pantanal",
-        null => null, _ => c,
-    };
 }

@@ -1,12 +1,17 @@
+using Carta.Nucleo;
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
-using Carta.Api;
+using Carta.Servidor;
 using Npgsql;
 
 // CARta: consulta pontual de conformidade socioambiental de imóvel rural (CAR) para crédito e fiscalização.
 // API com chave (X-Api-Key) em /v1; painel de demonstração em / (rotas /p, sem chave, com limite por IP).
 var builder = WebApplication.CreateBuilder(args);
+// o log de cada requisição traz a URL, e /documento/{cpf} levaria o CPF inteiro: fica desligado mesmo sem appsettings
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 builder.Services.AddSingleton(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Carta")
     ?? "Host=/var/run/postgresql;Database=carta;Username=carta"));
 builder.Services.AddHttpClient<FonteCar>(h =>
@@ -37,7 +42,7 @@ builder.Services.AddTransient<Avaliador>();
 builder.Services.AddTransient<Documento>();
 
 
-// carga da lista do MTE (rodar de tempos em tempos): dotnet run --project src/Carta.Api --no-launch-profile -- carregar-mte
+// carga da lista do MTE (rodar de tempos em tempos): dotnet run --project src/Carta.Servidor --no-launch-profile -- carregar-mte
 if (args.Contains("carregar-mte"))
 {
     using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
@@ -65,6 +70,30 @@ if (args.FirstOrDefault(a => a is "carregar-ibama" or "carregar-cnfp") is { } co
 }
 
 var app = builder.Build();
+
+// erro não previsto: registra no log e devolve mensagem genérica, sem detalhe técnico
+app.UseExceptionHandler(e => e.Run(async http =>
+{
+    var erro = http.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
+    http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Carta").LogError(erro,
+        "Erro não previsto em {Rota} (origem {Origem}, chave {Chave})", Rota(http), http.Items["origem"] ?? "-", http.Items["chave_id"] ?? "-");
+    http.Response.StatusCode = 500;
+    await http.Response.WriteAsJsonAsync(new { erro = "Erro interno. Tente de novo em alguns minutos." });
+}));
+
+// cabeçalhos de segurança (checklist item 14); o mapa usa as imagens de satélite da Esri
+app.Use(async (http, next) =>
+{
+    var h = http.Response.Headers;
+    h["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
+    h["X-Content-Type-Options"] = "nosniff";
+    h["X-Frame-Options"] = "DENY";
+    h["Referrer-Policy"] = "strict-origin-when-cross-origin";
+    h["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()";
+    h["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: https://server.arcgisonline.com; "
+        + "style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+    await next();
+});
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
@@ -97,9 +126,12 @@ var limites = new ConcurrentDictionary<string, (DateTime Janela, int N)>();
 var p = app.MapGroup("/p");
 p.AddEndpointFilter(async (ctx, next) =>
 {
-    var ip = ctx.HttpContext.Request.Headers["CF-Connecting-IP"].FirstOrDefault()
-             ?? ctx.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "?";
+    var ip = ChaveDoLimite(IpDe(ctx.HttpContext));
     var agora = DateTime.UtcNow;
+    // limpeza: janelas vencidas saem quando o dicionário cresce
+    if (limites.Count > 10_000)
+        foreach (var (k, v) in limites)
+            if (agora - v.Janela > TimeSpan.FromMinutes(1)) limites.TryRemove(k, out _);
     var l = limites.AddOrUpdate(ip, _ => (agora, 1),
         (_, v) => agora - v.Janela > TimeSpan.FromMinutes(1) ? (agora, 1) : (v.Janela, v.N + 1));
     if (l.N > 20) return Results.Json(new { erro = "Muitas consultas: aguarde um minuto." }, statusCode: 429);
@@ -114,8 +146,8 @@ static void MapearConsultas(RouteGroupBuilder g)
 {
     g.MapGet("/car/{cod}", async (string cod, bool? renovar, HttpContext http, Avaliador av, NpgsqlDataSource banco, CancellationToken ct) =>
     {
-        if (Avaliador.Normalizar(cod) is not { } c)
-            return await Registrar(http, banco, "car", cod,
+        if (CodigoCar.Normalizar(cod) is not { } c)
+            return await Registrar(http, banco, "car", "invalido",
                 Results.BadRequest(new { erro = "Código do CAR inválido (formato UF-1234567-32 caracteres hexadecimais)." }), 400);
         try
         {
@@ -126,21 +158,22 @@ static void MapearConsultas(RouteGroupBuilder g)
         }
         catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
         {
+            Log(http).LogWarning(e, "Fonte fora em {Rota} (origem {Origem}, chave {Chave})", Rota(http), http.Items["origem"], http.Items["chave_id"] ?? "-");
             return await Registrar(http, banco, "car", c, Results.Json(new
             {
-                erro = "A base pública do CAR não respondeu agora. Tente de novo em alguns minutos.", detalhe = e.Message,
+                erro = "A base pública do CAR não respondeu agora. Tente de novo em alguns minutos.",
             }, statusCode: 503), 503);
         }
     });
 
     g.MapGet("/car/{cod}/mapa", async (string cod, Avaliador av, CancellationToken ct) =>
-        Avaliador.Normalizar(cod) is { } c && await av.Mapa(c, ct) is { } gj
+        CodigoCar.Normalizar(cod) is { } c && await av.Mapa(c, ct) is { } gj
             ? Results.Text(gj, "application/geo+json")
             : Results.NotFound(new { erro = "Consulte o imóvel antes de pedir o mapa." }));
 
     g.MapGet("/car/{cod}/laudo.pdf", async (string cod, HttpContext http, Avaliador av, NpgsqlDataSource banco, CancellationToken ct) =>
     {
-        if (Avaliador.Normalizar(cod) is not { } c) return Results.BadRequest(new { erro = "Código do CAR inválido." });
+        if (CodigoCar.Normalizar(cod) is not { } c) return Results.BadRequest(new { erro = "Código do CAR inválido." });
         try
         {
             var f = await av.Avaliar(c, false, ct);
@@ -152,20 +185,22 @@ static void MapearConsultas(RouteGroupBuilder g)
         }
         catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
         {
-            return Results.Json(new { erro = "A base pública do CAR não respondeu agora.", detalhe = e.Message }, statusCode: 503);
+            Log(http).LogWarning(e, "Fonte fora em {Rota} (origem {Origem}, chave {Chave})", Rota(http), http.Items["origem"], http.Items["chave_id"] ?? "-");
+            return Results.Json(new { erro = "A base pública do CAR não respondeu agora." }, statusCode: 503);
         }
     });
 
     g.MapGet("/documento/{doc}", async (string doc, HttpContext http, Documento d, NpgsqlDataSource banco, CancellationToken ct) =>
     {
-        if (Documento.Normalizar(doc) is not { } n)
+        if (DocumentoFiscal.Normalizar(doc) is not { } n)
             return await Registrar(http, banco, "documento", "invalido", Results.BadRequest(new { erro = "CPF ou CNPJ inválido." }), 400);
-        var alvo = Documento.Mascarar(n)!;
+        var alvo = DocumentoFiscal.Mascarar(n)!;
         try { return await Registrar(http, banco, "documento", alvo, Results.Json(await d.Consultar(n, ct), Json.Opcoes), 200); }
         catch (Exception e) when (e is HttpRequestException or FonteForaException or TaskCanceledException)
         {
+            Log(http).LogWarning(e, "Fonte fora em {Rota} (origem {Origem}, chave {Chave})", Rota(http), http.Items["origem"], http.Items["chave_id"] ?? "-");
             return await Registrar(http, banco, "documento", alvo,
-                Results.Json(new { erro = "A base do IBAMA não respondeu agora.", detalhe = e.Message }, statusCode: 503), 503);
+                Results.Json(new { erro = "A base do IBAMA não respondeu agora." }, statusCode: 503), 503);
         }
     });
 }
@@ -180,8 +215,30 @@ static async Task<IResult> Registrar(HttpContext http, NpgsqlDataSource banco, s
     cmd.Parameters.AddWithValue(tipo);
     cmd.Parameters.AddWithValue(alvo.Length > 80 ? alvo[..80] : alvo);
     cmd.Parameters.AddWithValue(status);
-    cmd.Parameters.AddWithValue((object?)http.Request.Headers["CF-Connecting-IP"].FirstOrDefault()
-        ?? (object?)http.Connection.RemoteIpAddress?.ToString() ?? DBNull.Value);
+    cmd.Parameters.AddWithValue((object?)IpDe(http) ?? DBNull.Value);
     await cmd.ExecuteNonQueryAsync();
     return r;
 }
+
+// IP do cliente: o túnel do Cloudflare manda o original em CF-Connecting-IP
+static string? IpDe(HttpContext http) =>
+    http.Request.Headers["CF-Connecting-IP"].FirstOrDefault() is { Length: > 0 } cf && IPAddress.TryParse(cf, out var ip)
+        ? ip.ToString()
+        : http.Connection.RemoteIpAddress?.ToString();
+
+// limite do painel: IPv4 pelo endereço; IPv6 pelo prefixo /64 (um cliente costuma ter o /64 inteiro)
+static string ChaveDoLimite(string? ip)
+{
+    if (ip is null || !IPAddress.TryParse(ip, out var a)) return "?";
+    if (a.IsIPv4MappedToIPv6) a = a.MapToIPv4();
+    if (a.AddressFamily != AddressFamily.InterNetworkV6) return a.ToString();
+    var b = a.GetAddressBytes();
+    Array.Clear(b, 8, 8);
+    return new IPAddress(b) + "/64";
+}
+
+// rota sem o valor consultado: o CPF/CNPJ não vai para o log
+static string Rota(HttpContext http) =>
+    (http.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText is { } padrao ? $"{http.Request.Method} {padrao}" : http.Request.Method;
+
+static ILogger Log(HttpContext http) => http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Carta");

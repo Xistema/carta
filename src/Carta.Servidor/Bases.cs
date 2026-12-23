@@ -1,7 +1,8 @@
+using Carta.Nucleo;
 using System.Text.Json.Nodes;
 using Npgsql;
 
-namespace Carta.Api;
+namespace Carta.Servidor;
 
 /// <summary>Bases nacionais guardadas inteiras no PostGIS (IBAMA e CNFP tipo B). A carga baixa tudo em páginas do ArcGIS e troca o
 /// conteúdo numa transação; as consultas devolvem GeoJSON no mesmo formato da fonte, para o avaliador tratar igual.</summary>

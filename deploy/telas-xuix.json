@@ -1,0 +1,8 @@
+{
+ "larguras": [1280, 390],
+ "telas": [
+  { "nome": "inicio", "caminho": "/", "esperar": "h1" },
+  { "nome": "ficha", "caminho": "/?car=MT-5107925-DD683F5273F740C585D0B0468836F6FE", "esperar": ".resultado", "espera_ms": 90000 }
+ ],
+ "excecoes": []
+}

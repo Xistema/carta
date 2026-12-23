@@ -1,8 +1,9 @@
+using Carta.Nucleo;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace Carta.Api;
+namespace Carta.Servidor;
 
 /// <summary>WFS público do SICAR (consulta.car.gov.br/geoserver, espaço consulta_publica). Não documentado oficialmente: consultas
 /// pontuais, uma por imóvel, sempre com cache.</summary>
@@ -108,25 +109,6 @@ public sealed class FonteInpe(HttpClient http)
     /// <summary>Máximo de feições por consulta; se a caixa do imóvel tiver mais, o resultado vem truncado e a ficha avisa.</summary>
     public const int Limite = 2000;
 
-    // nomes conferidos no GetCapabilities de 19/12/2026
-    static readonly Dictionary<string, string> Prodes = new()
-    {
-        ["Amazônia"] = "prodes-amazon-nb:yearly_deforestation_biome",
-        ["Cerrado"] = "prodes-cerrado-nb:yearly_deforestation",
-        ["Mata Atlântica"] = "prodes-mata-atlantica-nb:yearly_deforestation",
-        ["Caatinga"] = "prodes-caatinga-nb:yearly_deforestation",
-        ["Pampa"] = "prodes-pampa-nb:yearly_deforestation",
-        ["Pantanal"] = "prodes-pantanal-nb:yearly_deforestation",
-    };
-    static readonly Dictionary<string, string> Deter = new()
-    {
-        ["Amazônia"] = "deter-amz:deter_amz",
-        ["Cerrado"] = "deter-cerrado-nb:deter_cerrado",
-    };
-
-    public static string? CamadaProdes(string? bioma) => bioma is not null && Prodes.TryGetValue(bioma, out var c) ? c : null;
-    public static string? CamadaDeter(string? bioma) => bioma is not null && Deter.TryGetValue(bioma, out var c) ? c : null;
-
     /// <summary>Feições da camada que cruzam o retângulo (a interseção exata é feita no PostGIS) e se a lista foi cortada em <see cref="Limite"/>.</summary>
     public async Task<(JsonArray Feicoes, bool Truncado)> NaCaixa(string camada, Caixa c, CancellationToken ct)
     {
@@ -192,34 +174,4 @@ public sealed class FonteCnfp(HttpClient http)
     }
 }
 
-public readonly record struct Caixa(double X1, double Y1, double X2, double Y2)
-{
-    public override string ToString() => string.Create(CultureInfo.InvariantCulture, $"{X1},{Y1},{X2},{Y2},'EPSG:4326'");
-
-    public static Caixa De(JsonNode geometria)
-    {
-        double x1 = 180, y1 = 90, x2 = -180, y2 = -90;
-        void Visitar(JsonNode n)
-        {
-            var a = n.AsArray();
-            if (a.Count >= 2 && a[0] is JsonValue)
-            {
-                var x = a[0]!.GetValue<double>(); var y = a[1]!.GetValue<double>();
-                x1 = Math.Min(x1, x); x2 = Math.Max(x2, x); y1 = Math.Min(y1, y); y2 = Math.Max(y2, y);
-            }
-            else foreach (var f in a) Visitar(f!);
-        }
-        Visitar(geometria["coordinates"]!);
-        return new(x1, y1, x2, y2);
-    }
-}
-
 public sealed class FonteForaException(string msg) : Exception(msg);
-
-public static class Json
-{
-    public static readonly JsonSerializerOptions Opcoes = new(JsonSerializerDefaults.Web)
-    {
-        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-    };
-}

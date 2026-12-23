@@ -1,5 +1,9 @@
 <Solution>
   <Folder Name="/src/">
-    <Project Path="src/Carta.Api/Carta.Api.csproj" />
+    <Project Path="src/Carta.Nucleo/Carta.Nucleo.csproj" />
+    <Project Path="src/Carta.Servidor/Carta.Servidor.csproj" />
+  </Folder>
+  <Folder Name="/testes/">
+    <Project Path="testes/Carta.Testes/Carta.Testes.csproj" />
   </Folder>
 </Solution>

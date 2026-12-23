@@ -1,0 +1,19 @@
+[Unit]
+Description=CARta servidor (demonstração InovaCAR)
+After=network-online.target postgresql@18-main.service
+Wants=network-online.target
+
+[Service]
+User=carta
+WorkingDirectory=/opt/carta/atual
+EnvironmentFile=/etc/carta/servidor.env
+ExecStart=/usr/bin/dotnet /opt/carta/atual/Carta.Servidor.dll
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

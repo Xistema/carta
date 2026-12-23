@@ -1,0 +1,32 @@
+:root { --verde:#2e7d32; --vermelho:#c62828; --laranja:#ef6c00; --cinza:#777; --borda:#ddd; }
+* { box-sizing: border-box; }
+body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color:#222; background:#f6f7f5; }
+header { padding:14px 20px; background:#fff; border-bottom:1px solid var(--borda); }
+header h1 { margin:0; font-size:20px; }
+header p { margin:2px 0 0; color:var(--cinza); font-size:13px; }
+form { display:flex; gap:8px; flex-wrap:wrap; padding:14px 20px; }
+input { flex:1 1 360px; padding:9px 10px; font-size:15px; border:1px solid #bbb; border-radius:6px; font-family:monospace; }
+input.doc { flex:0 1 220px; }
+button { padding:9px 18px; font-size:15px; border:0; border-radius:6px; background:#1b5e20; color:#fff; cursor:pointer; }
+button:disabled { opacity:.6; }
+main { display:grid; grid-template-columns: minmax(360px, 1fr) 1.2fr; gap:14px; padding:0 20px 20px; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+#mapa { height: 560px; border:1px solid var(--borda); border-radius:8px; }
+.cartao { background:#fff; border:1px solid var(--borda); border-radius:8px; padding:14px; }
+.resultado { border-left:6px solid var(--cinza); padding:10px 12px; margin:10px 0; background:#fafafa; }
+.resultado b { font-size:20px; letter-spacing:.5px; }
+.r-impedido { border-color:var(--vermelho); } .r-impedido b { color:var(--vermelho); }
+.r-conferir { border-color:var(--laranja); } .r-conferir b { color:var(--laranja); }
+.r-apto { border-color:var(--verde); } .r-apto b { color:var(--verde); }
+dl { display:grid; grid-template-columns: 130px 1fr; gap:3px 10px; margin:0; font-size:14px; }
+dt { color:var(--cinza); }
+table { width:100%; border-collapse:collapse; font-size:13px; margin-top:8px; }
+th, td { text-align:left; padding:6px 5px; border-bottom:1px solid #eee; vertical-align:top; }
+.impede { color:var(--vermelho); font-weight:600; } .conferir { color:var(--laranja); font-weight:600; }
+.passa { color:var(--verde); font-weight:600; } .sem_dado { color:var(--cinza); font-weight:600; }
+.fonte { color:var(--cinza); font-size:11px; }
+.ev { font-size:11px; color:#444; margin-top:3px; }
+.erro { color:var(--vermelho); padding:0 20px; }
+.acoes { margin-top:10px; } .acoes a { color:#1b5e20; }
+.vazio { color:var(--cinza); }
+dd { margin:0; } dd.mono { font-family:monospace; font-size:12px; }

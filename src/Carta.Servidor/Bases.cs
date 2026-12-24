@@ -35,6 +35,10 @@ public static class Bases
 
     // ---------- carga ----------
 
+    /// <summary>Parte mínima da carga com contorno de área positiva: só esses registros cruzam com um imóvel. Conferido em 24/12/2026:
+    /// o IBAMA publica 85% dos embargos com contorno, e o CNFP, 100%.</summary>
+    static readonly Dictionary<string, double> MinimoComContorno = new() { ["ibama"] = 0.80, ["cnfp"] = 0.98 };
+
     const string IbamaServico = "https://pamgia.ibama.gov.br/server/rest/services/01_Publicacoes_Bases/adm_embargos_ibama_a/FeatureServer/0/query";
     const string CnfpServico = "https://mapas.florestal.gov.br/server/rest/services/Hosted/Cadastro_Nacional_de_Florestas_P%C3%BAblicas_Atualiza%C3%A7%C3%A3o_2024_Retificado/FeatureServer/0/query";
 
@@ -45,8 +49,7 @@ public static class Bases
                    (f->'properties'->>'num_tad') || coalesce('-' || nullif(f->'properties'->>'serie_tad', ''), ''),
                    nullif(f->'properties'->>'cpf_cnpj_embargado', ''),
                    (f->'properties') - 'objectid',
-                   case when f->'geometry' is null or f->>'geometry' = 'null' then null
-                        else st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson(f->>'geometry'), 4326)), 3)) end
+                   (select case when st_area(p) > 0 then p end from (select st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson(nullif(f->>'geometry', 'null')), 4326)), 3)) p) x)
               from jsonb_array_elements($1::jsonb->'features') f
             on conflict (objectid) do nothing
             """, "delete from carta.ibama_base",
@@ -57,14 +60,14 @@ public static class Bases
         Carregar(banco, http, "cnfp", CnfpServico, "tipo='TIPO B'", FonteCnfp.Campos, "fid", 100, """
             insert into carta.cnfp_base (fid, atributos, geom)
             select (f->'properties'->>'fid')::bigint, f->'properties',
-                   case when f->'geometry' is null or f->>'geometry' = 'null' then null
-                        else st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson(f->>'geometry'), 4326)), 3)) end
+                   (select case when st_area(p) > 0 then p end from (select st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson(nullif(f->>'geometry', 'null')), 4326)), 3)) p) x)
               from jsonb_array_elements($1::jsonb->'features') f
             on conflict (fid) do nothing
             """, "delete from carta.cnfp_base", null, ct);
 
     /// <summary>Baixa a camada inteira em páginas (ordenada pela chave) e troca o conteúdo da tabela numa transação. Aborta e mantém
-    /// a carga anterior se a fonte anunciar zero registro ou se vierem menos de 98% do total anunciado em registros distintos.</summary>
+    /// a carga anterior se a fonte anunciar zero registro ou se vierem menos de 98% do total anunciado em registros distintos,
+    /// ou menos contornos que <see cref="MinimoComContorno"/>.</summary>
     static async Task<(int, DateOnly?)> Carregar(NpgsqlDataSource banco, HttpClient http, string nome, string servico, string where,
         string campos, string ordem, int pagina, string inserir, string apagar, string? sqlVersao, CancellationToken ct)
     {
@@ -101,6 +104,10 @@ public static class Bases
         }
         if (gravados < total * 0.98)
             throw new InvalidOperationException($"{nome}: vieram {gravados} registros distintos de {total}; carga abortada, base anterior mantida.");
+        // registro sem contorno não cruza com nada: uma carga cheia deles faria a ficha dizer "passa"
+        await using (var util = new NpgsqlCommand($"select count(geom) from carta.{nome}_base", con, tx))
+            if (await util.ExecuteScalarAsync(ct) is not long n || n < gravados * MinimoComContorno[nome])
+                throw new InvalidOperationException($"{nome}: poucos dos {gravados} registros vieram com contorno; carga abortada, base anterior mantida.");
         DateOnly? versao = null;
         if (sqlVersao is not null)
             await using (var v = new NpgsqlCommand(sqlVersao, con, tx))
@@ -154,6 +161,13 @@ public static class Bases
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct)) res.Add(JsonNode.Parse(r.GetString(0)));
         return res;
+    }
+
+    /// <summary>Quantos embargos da base local não têm contorno que possa ser cruzado com um imóvel.</summary>
+    public static async Task<long> IbamaSemContorno(NpgsqlDataSource banco, CancellationToken ct)
+    {
+        await using var cmd = banco.CreateCommand("select count(*) from carta.ibama_base where geom is null");
+        return (long)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
     /// <summary>Embargos da base local em nome do documento (sem geometria).</summary>

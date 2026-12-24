@@ -368,10 +368,10 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         // quadrados de ~1 m2 (0,0001 ha), que a ficha não lista
         static JsonNode Migalha(double x) => JsonNode.Parse(string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $$"""{"type":"Polygon","coordinates":[[[{{x}},-9.995],[{{x + 0.000009}},-9.995],[{{x + 0.000009}},-9.994991],[{{x}},-9.994991],[{{x}},-9.995]]]}"""))!;
-        var (areas, total) = await Avaliador().AreasEmbargos(await site.Contorno(A), [
+        var (areas, total, _) = await Avaliador().Cruzar(await site.Contorno(A), [
             ("T276-1", [JsonNode.Parse(Quadra(-57, -56.995))!]),
             ("T276-2", [Migalha(-56.993)]),
-            ("T276-3", [Migalha(-56.992)])], default);
+            ("T276-3", [Migalha(-56.992)])], "teste", default);
         Assert.Equal(areas["T276-1"], total);
     }
 
@@ -466,6 +466,137 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         var c = (await Avaliador().Avaliar(A, true, default))!.Checagens.Single(c => c.Codigo == "embargo_ibama");
         Assert.Equal("impede", c.Resultado);
         Assert.Equal("1 embargo(s) do IBAMA sobre menos de 0,01 ha do imóvel.", c.Detalhe);
+    }
+
+    const string Linha = """{"type":"LineString","coordinates":[[-57,-10],[-56.99,-9.99]]}""";
+    const string Ilegivel = """{"type":"Desconhecido","coordinates":[[0,0]]}""";
+    const string SemArea = """{"type":"Polygon","coordinates":[[[-57,-10],[-56.99,-10],[-57,-10],[-57,-10]]]}""";
+
+    [Theory]
+    [InlineData(Linha)]
+    [InlineData(SemArea)]
+    [InlineData(Ilegivel)]
+    public async Task Feicao_sem_area_nao_vira_passa(string contorno)
+    {
+        await Executar("update carta.carga set carregado_em = now() - interval '60 days' where base = 'ibama'");
+        var corpo = $$$"""{"features":[{"type":"Feature","geometry":{{{contorno}}},"properties":{"num_tad":"T276-1","uuid":"x","gid":"x","fid":1,"tipo":"TIPO B"}}]}""";
+        site.Rede = (r, ct) => r.RequestUri!.Host == "consulta.car.gov.br" ? Responder(r, ct) : Json(corpo);
+        var f = await Avaliador().Avaliar(A, true, default);
+        foreach (var codigo in new[] { "embargo_ibama", "prodes", "deter", "florestas_publicas" })
+        {
+            var c = f!.Checagens.Single(c => c.Codigo == codigo);
+            Assert.True(c.Resultado == "conferir" && c.FonteFora, $"{codigo}: {c.Resultado}");
+        }
+    }
+
+    [Fact]
+    public async Task Feicao_sem_area_nao_esconde_o_embargo_achado()
+    {
+        await Executar("update carta.carga set carregado_em = now() - interval '60 days' where base = 'ibama'");
+        var corpo = $$$"""{"features":[{"type":"Feature","geometry":{{{QuadraA}}},"properties":{"num_tad":"T276-1"}},{"type":"Feature","geometry":{{{Linha}}},"properties":{"num_tad":"T276-2"}}]}""";
+        site.Rede = (r, ct) => r.RequestUri!.Host.Contains("ibama") ? Json(corpo) : Responder(r, ct);
+        var c = (await Avaliador().Avaliar(A, true, default))!.Checagens.Single(c => c.Codigo == "embargo_ibama");
+        Assert.Equal("impede", c.Resultado);
+        Assert.Contains("1 embargo(s) devolvido(s) pelo IBAMA vieram com contorno sem área", c.Detalhe);
+    }
+
+    [Fact]
+    public async Task Imovel_com_contorno_ilegivel_pede_conferencia()
+    {
+        imoveis[A] = Ilegivel;
+        var f = await Avaliador().Avaliar(A, true, default);
+        Assert.Equal("conferir", f!.Resultado);
+        Assert.Null(f.AreaHa);
+    }
+
+    [Fact]
+    public async Task Area_e_comparada_sem_arredondar()
+    {
+        await Avaliador().Avaliar(A, true, default);
+        // ~1,3 m2 = 0,00013 ha: passa do mínimo de 0,0001, mas arredondado seria igual a ele
+        static JsonNode Quadradinho(double lado) => JsonNode.Parse(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $$"""{"type":"Polygon","coordinates":[[[-56.995,-9.995],[{{-56.995 + lado}},-9.995],[{{-56.995 + lado}},{{-9.995 + lado}}],[-56.995,{{-9.995 + lado}}],[-56.995,-9.995]]]}"""))!;
+        var (areas, total, _) = await Avaliador().Cruzar(await site.Contorno(A), [("X", [Quadradinho(0.0000104)])], "teste", default);
+        Assert.InRange(areas["X"], 0.00012m, 0.00014m);
+        Assert.Equal(areas["X"], total);
+        await Embargo(1, "T276-1", Quadradinho(0.0000104).ToJsonString());
+        Assert.Equal("impede", (await Avaliador().Avaliar(A, true, default))!.Checagens.Single(c => c.Codigo == "embargo_ibama").Resultado);
+    }
+
+    [Fact]
+    public async Task Imovel_em_colecao_e_consultado_nas_fontes_pelo_contorno_corrigido()
+    {
+        await Executar("update carta.carga set carregado_em = now() - interval '60 days' where base = 'ibama'");
+        imoveis[A] = $$"""{"type":"GeometryCollection","geometries":[{{QuadraA}},{{Linha}}]}""";
+        var pedidos = new System.Collections.Concurrent.ConcurrentBag<string>();
+        site.Rede = (r, ct) =>
+        {
+            if (r.Content is not null) pedidos.Add(Uri.UnescapeDataString(r.Content.ReadAsStringAsync(ct).GetAwaiter().GetResult()));
+            return Responder(r, ct);
+        };
+        var f = await Avaliador().Avaliar(A, true, default);
+        Assert.Equal("apto", f!.Resultado);
+        Assert.Equal(2, pedidos.Count(p => p.Contains("\"rings\":[[[")));
+        Assert.NotNull(await Avaliador().Mapa(A, default));
+    }
+
+    [Fact]
+    public async Task Embargos_sem_contorno_sao_avisados_na_ficha()
+    {
+        await Executar("insert into carta.ibama_base (objectid, tad, atributos) values (5, 'T276-5', '{}')");
+        var c = (await Avaliador().Avaliar(A, true, default))!.Checagens.Single(c => c.Codigo == "embargo_ibama");
+        Assert.Equal("passa", c.Resultado);
+        Assert.Equal("Nenhum embargo do IBAMA com contorno publicado cruza o imóvel. Sem contorno publicado, 1 embargo(s) da base ficam fora "
+            + "deste cruzamento: confira também pelo CPF/CNPJ do produtor.", c.Detalhe);
+    }
+
+    [Theory]
+    [InlineData("ibama", 7, false)]
+    [InlineData("ibama", 8, true)]
+    [InlineData("cnfp", 9, false)]
+    [InlineData("cnfp", 10, true)]
+    public async Task Carga_so_troca_a_base_com_contornos_suficientes(string nome, int comContorno, bool troca)
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        try
+        {
+            // 10 registros; os sem contorno alternam entre nulo e contorno sem área
+            var feicoes = string.Join(",", Enumerable.Range(0, 10).Select(i => $$$"""
+                {"type":"Feature","geometry":{{{(i < comContorno ? QuadraB : i % 2 == 0 ? "null" : Linha)}}},"properties":{"objectid":{{{100 + i}}},"fid":{{{100 + i}}},"num_tad":"T276-{{{i}}}","tipo":"TIPO B"}}
+                """));
+            using var http = new HttpClient(new UmaPagina(feicoes));
+            Task<(int, DateOnly?)> Carregar() => nome == "ibama" ? Bases.CarregarIbama(site.Banco, http, default) : Bases.CarregarCnfp(site.Banco, http, default);
+            if (troca) Assert.Equal(10, (await Carregar()).Item1);
+            else await Assert.ThrowsAsync<InvalidOperationException>(Carregar);
+            Assert.Equal(troca ? comContorno : 0L, await Contar($"select count(geom) from carta.{nome}_base where {(nome == "ibama" ? "objectid" : "fid")} >= 100"));
+        }
+        finally { await Executar("delete from carta.cnfp_base where fid between 100 and 109; delete from carta.carga where base = 'cnfp'"); }
+    }
+
+    sealed class UmaPagina(string feicoes) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct)
+        {
+            var pedido = await r.Content!.ReadAsStringAsync(ct);
+            return Json(pedido.Contains("returnCountOnly=true") ? """{"count":10}"""
+                : pedido.Contains("resultOffset=0&") ? $$"""{"features":[{{feicoes}}]}""" : """{"features":[]}""");
+        }
+    }
+
+    [Fact]
+    public async Task Laudo_pedido_com_a_data_da_ficha_nao_vem_de_outra_avaliacao()
+    {
+        using var c = Cliente();
+        async Task<string> Em() => Uri.EscapeDataString(JsonNode.Parse(await c.GetStringAsync($"/p/car/{A}"))!["consultadoEm"]!.ToString());
+        async Task<HttpStatusCode> Laudo(string em) => (await c.GetAsync($"/p/car/{A}/laudo.pdf?em={em}")).StatusCode;
+        var primeira = await Em();
+        Assert.Equal(HttpStatusCode.OK, await Laudo(primeira));
+        // vencida, mas ainda a que está na tela
+        await Executar($"update carta.ficha set valida_ate = now() where cod_imovel = '{A}'");
+        Assert.Equal(HttpStatusCode.OK, await Laudo(primeira));
+        await Avaliador().Avaliar(A, true, default);
+        Assert.Equal(HttpStatusCode.Conflict, await Laudo(primeira));
+        Assert.Equal(HttpStatusCode.OK, await Laudo(await Em()));
     }
 
     [Fact]

@@ -19,29 +19,20 @@ public class AreaUniaoTests(Site site)
               st_multi(st_geomfromtext('POLYGON((-55 -10, -54.99 -10, -54.99 -9.99, -55 -9.99, -55 -10))', 4326)))
             on conflict (cod_imovel) do update set geom = excluded.geom
             """, Cod);
-        await Executar("""
-            insert into carta.prodes (chave, atributos, geom) values
-              ('TESTE-UNIAO-A', '{}'::jsonb, st_multi(st_geomfromtext('POLYGON((-55 -10, -54.994 -10, -54.994 -9.99, -55 -9.99, -55 -10))', 4326))),
-              ('TESTE-UNIAO-B', '{}'::jsonb, st_multi(st_geomfromtext('POLYGON((-54.996 -10, -54.99 -10, -54.99 -9.99, -54.996 -9.99, -54.996 -10))', 4326)))
-            on conflict (chave) do update set geom = excluded.geom
-            """);
         var av = site.Services.GetRequiredService<Avaliador>();
         var contorno = await site.Contorno(Cod);
 
-        var a = await av.AreaUniao("prodes", "chave", contorno, ["TESTE-UNIAO-A"], default);
-        var b = await av.AreaUniao("prodes", "chave", contorno, ["TESTE-UNIAO-B"], default);
-        var uniao = await av.AreaUniao("prodes", "chave", contorno, ["TESTE-UNIAO-A", "TESTE-UNIAO-B"], default);
-        var imovel = await av.AreaUniao("prodes", "chave", contorno, ["TESTE-UNIAO-A", "TESTE-UNIAO-B", "inexistente"], default);
+        var (areas, uniao, semArea) = await av.Cruzar(contorno, [("A", [Faixa(-55, -54.994)]), ("B", [Faixa(-54.996, -54.99)])], "teste", default);
 
-        Assert.True(a > 0 && b > 0);
-        Assert.True(uniao < a + b, $"união {uniao} deveria ser menor que a soma {a + b}");
-        Assert.Equal(imovel, uniao);
+        Assert.True(areas["A"] > 0 && areas["B"] > 0);
+        Assert.True(uniao < areas["A"] + areas["B"], $"união {uniao} deveria ser menor que a soma");
+        Assert.Equal(0, semArea);
         // a união cobre o imóvel inteiro (as duas faixas juntas vão de -55 a -54,99)
         await using var cmd = site.Banco.CreateCommand(
             "select round((st_area(geom::geography) / 10000)::numeric, 4) from carta.imovel where cod_imovel = $1");
         cmd.Parameters.AddWithValue(Cod);
-        Assert.Equal((decimal)(await cmd.ExecuteScalarAsync())!, uniao);
-        Assert.Equal(0m, await av.AreaUniao("prodes", "chave", contorno, [], default));
+        Assert.Equal((decimal)(await cmd.ExecuteScalarAsync())!, Math.Round(uniao, 4));
+        Assert.Equal(0m, (await av.Cruzar(contorno, [], "teste", default)).Total);
     }
 
     [Fact]
@@ -52,26 +43,27 @@ public class AreaUniaoTests(Site site)
               st_multi(st_geomfromtext('POLYGON((-55 -10, -54.99 -10, -54.99 -9.99, -55 -9.99, -55 -10))', 4326)))
             on conflict (cod_imovel) do update set geom = excluded.geom
             """, Cod);
-        static JsonNode Faixa(double x0, double x1) => JsonNode.Parse(
-            $$"""{"type":"Polygon","coordinates":[[[{{x0}},-10],[{{x1}},-10],[{{x1}},-9.99],[{{x0}},-9.99],[{{x0}},-10]]]}""")!;
         var av = site.Services.GetRequiredService<Avaliador>();
         var contorno = await site.Contorno(Cod);
 
         // um TAD em duas feições (sobrepostas em 0,002 grau) que juntas cobrem o imóvel inteiro, e outro TAD por cima da primeira
-        var (areas, total) = await av.AreasEmbargos(contorno, [
+        var (areas, total, _) = await av.Cruzar(contorno, [
             ("TESTE-UNIAO-MULTI", [Faixa(-55, -54.994), Faixa(-54.996, -54.99)]),
             ("TESTE-UNIAO-PARTE", [Faixa(-55, -54.994)]),
-            ("TESTE-UNIAO-VAZIO", [])], default);
+            ("TESTE-UNIAO-VAZIO", [])], "teste", default);
         await using var cmd = site.Banco.CreateCommand(
             "select round((st_area(geom::geography) / 10000)::numeric, 4) from carta.imovel where cod_imovel = $1");
         cmd.Parameters.AddWithValue(Cod);
         var imovel = (decimal)(await cmd.ExecuteScalarAsync())!;
-        Assert.Equal(imovel, areas["TESTE-UNIAO-MULTI"]);
+        Assert.Equal(imovel, Math.Round(areas["TESTE-UNIAO-MULTI"], 4));
         Assert.InRange(areas["TESTE-UNIAO-PARTE"], imovel * 0.59m, imovel * 0.61m);
         Assert.False(areas.ContainsKey("TESTE-UNIAO-VAZIO"));
-        Assert.Equal(imovel, total); // sem contar duas vezes a área comum aos dois
-        Assert.Equal(0m, (await av.AreasEmbargos(contorno, [], default)).Total);
+        Assert.Equal(imovel, Math.Round(total, 4)); // sem contar duas vezes a área comum aos dois
+        Assert.Equal(0m, (await av.Cruzar(contorno, [], "teste", default)).Total);
     }
+
+    static JsonNode Faixa(double x0, double x1) => JsonNode.Parse(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $$"""{"type":"Polygon","coordinates":[[[{{x0}},-10],[{{x1}},-10],[{{x1}},-9.99],[{{x0}},-9.99],[{{x0}},-10]]]}"""))!;
 
     async Task Executar(string sql, string? cod = null)
     {

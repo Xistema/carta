@@ -22,6 +22,8 @@ create table if not exists carta.embargo_ibama (
 );
 create index if not exists embargo_ibama_geom on carta.embargo_ibama using gist (geom);
 
+-- prodes, deter e cnfp: em desuso desde a #276 (os cruzamentos usam as feições da própria consulta, sem passar por tabela). Ficam
+-- pelo mesmo motivo de embargo_ibama.
 -- desmatamento anual do PRODES (INPE) já visto, por camada:uuid
 create table if not exists carta.prodes (
     chave        text primary key,

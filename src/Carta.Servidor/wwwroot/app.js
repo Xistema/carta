@@ -49,7 +49,7 @@ function desenharFicha(f, doc) {
     <div class="resultado r-${esc(f.resultado)}"><b>${esc(rotulo[f.resultado] || f.resultado)}</b><div>${esc(f.resumo)}</div></div>
     <table><thead><tr><th>Checagem</th><th>Resultado</th><th>Detalhe e fonte</th></tr></thead>
       <tbody>${linhas(f.checagens)}${doc ? linhas(doc.checagens.map(c => ({ ...c, titulo: c.titulo + " (" + doc.documento + ")" }))) : ""}</tbody></table>
-    <div class="acoes"><a href="/p/car/${encodeURIComponent(f.codImovel)}/laudo.pdf" target="_blank">Baixar laudo em PDF</a>
+    <div class="acoes"><a href="/p/car/${encodeURIComponent(f.codImovel)}/laudo.pdf?em=${encodeURIComponent(f.consultadoEm)}" target="_blank">Baixar laudo em PDF</a>
       · consultado em ${new Date(f.consultadoEm).toLocaleString("pt-BR")}</div>`;
 }
 

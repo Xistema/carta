@@ -193,12 +193,15 @@ static void MapearConsultas(RouteGroupBuilder g, bool comGetDocumento)
             : Results.NotFound(new { erro = "Consulte o imóvel antes de pedir o mapa." });
     });
 
-    g.MapGet("/car/{cod}/laudo.pdf", async (string cod, HttpContext http, Avaliador av, NpgsqlDataSource banco, CancellationToken ct) =>
+    g.MapGet("/car/{cod}/laudo.pdf", async (string cod, string? em, HttpContext http, Avaliador av, NpgsqlDataSource banco, CancellationToken ct) =>
     {
         if (CodigoCar.Normalizar(cod) is not { } c) return Results.BadRequest(new { erro = "Código do CAR inválido." });
         try
         {
-            var f = await av.Avaliar(c, false, ct);
+            // com em (o consultadoEm da ficha na tela), o laudo é o daquela ficha ou nenhum: nunca o de outra avaliação
+            var f = em is null ? await av.Avaliar(c, false, ct) : await av.FichaDe(c, em, ct);
+            if (f is null && em is not null)
+                return Results.Conflict(new { erro = "A ficha deste imóvel foi renovada. Consulte de novo." });
             if (f is null) return Results.NotFound(new { erro = "Imóvel não encontrado na base pública do CAR." });
             await Registrar(http, banco, "laudo", c, Results.Ok(), 200);
             // o Cloudflare guarda .pdf em cache por padrão: sem isto, o laudo sai velho mesmo depois de renovar a ficha

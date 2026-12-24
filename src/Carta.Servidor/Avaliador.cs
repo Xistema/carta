@@ -21,7 +21,9 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         var p = imovel["properties"]!.AsObject();
         var geom = imovel["geometry"];
         var guardado = geom is null ? null : await GuardarImovel(cod, p, geom, ct);
-        if (guardado is null) geom = null; // contorno sem área: nada cruzaria, e "não cruza" não pode virar "passa"
+        // daqui em diante só vale o contorno corrigido, inclusive nas consultas às fontes; sem área, nada cruzaria, e "não cruza"
+        // não pode virar "passa"
+        geom = guardado?.GeoJson;
         decimal? area = guardado?.AreaHa;
         // todos os cruzamentos usam o contorno desta avaliação: o de carta.imovel pode ser trocado por outra consulta no meio
         var contorno = guardado?.Contorno ?? [];
@@ -83,9 +85,24 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             return new("embargo_ibama", titulo, segundoCar > 0 ? "impede" : "conferir",
                 $"Sem geometria do imóvel; o CAR aponta {segundoCar:0.####} ha embargados.", FonteCar.Nome, FonteCar.Link, null);
 
-        JsonArray embargos;
+        // um TAD pode vir em várias feições: vale a união delas
+        var porTad = new List<(string Tad, JsonObject A, List<JsonNode> Geoms)>();
+        // embargos podem se sobrepor entre si: o total é a área da união, não a soma
+        Cruzamento cruz;
         var carga = await Bases.Vigente(banco, "ibama", ct);
-        try { embargos = carga is not null ? await Bases.QueCruzamImovel(banco, "ibama_base", contorno, ct) : await ibama.QueCruzam(geom, ct); }
+        try
+        {
+            var embargos = carga is not null ? await Bases.QueCruzamImovel(banco, "ibama_base", contorno, ct) : await ibama.QueCruzam(geom, ct);
+            foreach (var e in embargos)
+            {
+                var a = e!["properties"]!.AsObject();
+                var tad = Texto(a, "num_tad") + (Texto(a, "serie_tad") is { } s ? "-" + s : "");
+                var item = porTad.FindIndex(x => x.Tad == tad);
+                if (item < 0) { porTad.Add((tad, a, [])); item = porTad.Count - 1; }
+                if (e["geometry"] is { } g) porTad[item].Geoms.Add(g);
+            }
+            cruz = await Cruzar(contorno, porTad.Select(x => (x.Tad, x.Geoms)).ToList(), "IBAMA", ct);
+        }
         catch (Exception e) when (FonteForaException.Indisponivel(e, ct))
         {
             log.LogWarning(e, "IBAMA fora ao consultar {Cod}", cod);
@@ -95,21 +112,9 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         }
 
         var evid = new JsonArray();
-        // um TAD pode vir em várias feições: vale a união delas
-        var porTad = new List<(string Tad, JsonObject A, List<JsonNode> Geoms)>();
-        foreach (var e in embargos)
-        {
-            var a = e!["properties"]!.AsObject();
-            var tad = Texto(a, "num_tad") + (Texto(a, "serie_tad") is { } s ? "-" + s : "");
-            var item = porTad.FindIndex(x => x.Tad == tad);
-            if (item < 0) { porTad.Add((tad, a, [])); item = porTad.Count - 1; }
-            if (e["geometry"] is { } g) porTad[item].Geoms.Add(g);
-        }
-        // embargos podem se sobrepor entre si: o total é a área da união, não a soma
-        var (areas, total) = await AreasEmbargos(contorno, porTad.Select(x => (x.Tad, x.Geoms)).ToList(), ct);
         foreach (var (tad, a, geoms) in porTad)
         {
-            var inter = areas.GetValueOrDefault(tad);
+            var inter = cruz.Areas.GetValueOrDefault(tad);
             if (inter <= AreaMinimaHa) continue; // só encosta na divisa
             noMapa.Add((tad, geoms));
             evid.Add(new JsonObject
@@ -122,20 +127,27 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                 ["embargado"] = Texto(a, "nome_embargado"),
                 ["documento"] = DocumentoFiscal.Mascarar(Texto(a, "cpf_cnpj_embargado")),
                 ["areaEmbargadaHa"] = Numero(a, "qtd_area_embargada"),
-                ["sobreposicaoHa"] = inter,
+                ["sobreposicaoHa"] = Arredondar(inter),
             });
         }
+        var dataBase = carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd");
+        Checagem Fazer(string resultado, string detalhe) =>
+            new("embargo_ibama", titulo, resultado, detalhe, FonteIbama.Nome, FonteIbama.Link, dataBase, evid.Count > 0 ? evid : null)
+                { FonteFora = cruz.SemArea > 0 };
+        var semArea = cruz.SemArea > 0 ? $" {cruz.SemArea} embargo(s) devolvido(s) pelo IBAMA vieram com contorno sem área e não puderam ser cruzados." : "";
+        // parte dos embargos é publicada sem contorno (15% em 24/12/2026): nenhum cruzamento os encontra, e a ficha tem de dizer isso
+        var semContorno = carga is null ? null : (long?)await Bases.IbamaSemContorno(banco, ct);
+        var aviso = semContorno == 0 ? "" : " Sem contorno publicado, "
+            + (semContorno is { } n ? $"{n.ToString("N0", Br)} embargo(s) da base ficam" : "parte dos embargos do IBAMA fica")
+            + " fora deste cruzamento: confira também pelo CPF/CNPJ do produtor.";
+        if (evid.Count > 0)
+            return Fazer("impede", $"{evid.Count} embargo(s) do IBAMA sobre {Regras.Hectares(cruz.Total)} ha do imóvel.{semArea}{aviso}");
         // o CAR aponta embargo e o cruzamento não achou: base incompleta ou contorno diferente, alguém precisa olhar
-        if (evid.Count == 0 && segundoCar > 0)
-            return new("embargo_ibama", titulo, "conferir",
-                $"O CAR aponta {segundoCar:0.####} ha de sobreposição com área embargada, mas nenhum embargo da base do IBAMA cruza o imóvel.",
-                FonteIbama.Nome, FonteIbama.Link, carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"));
-        return evid.Count == 0
-            ? new("embargo_ibama", titulo, "passa", "Nenhum embargo do IBAMA cruza o imóvel.", FonteIbama.Nome, FonteIbama.Link,
-                carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"))
-            : new("embargo_ibama", titulo, "impede",
-                $"{evid.Count} embargo(s) do IBAMA sobre {Regras.Hectares(total)} ha do imóvel.", FonteIbama.Nome, FonteIbama.Link,
-                carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"), evid);
+        if (segundoCar > 0)
+            return Fazer("conferir", $"O CAR aponta {segundoCar:0.####} ha de sobreposição com área embargada, mas nenhum embargo com contorno "
+                + $"na base do IBAMA cruza o imóvel.{semArea}{aviso}");
+        return Fazer(cruz.SemArea > 0 ? "conferir" : "passa",
+            (aviso == "" ? "Nenhum embargo do IBAMA cruza o imóvel." : "Nenhum embargo do IBAMA com contorno publicado cruza o imóvel.") + semArea + aviso);
     }
 
     /// <summary>PRODES ou DETER: feições do INPE que cruzam o imóvel, com a sobreposição calculada no PostGIS.
@@ -157,7 +169,12 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         if (camada is null) return SemDado($"O INPE não publica o DETER para o bioma {bioma}.");
 
         JsonArray feicoes; bool truncado;
-        try { (feicoes, truncado) = await inpe.NaCaixa(camada, Caixa.De(geom), ct); }
+        Cruzamento cruz;
+        try
+        {
+            (feicoes, truncado) = await inpe.NaCaixa(camada, Caixa.De(geom), ct);
+            cruz = await Cruzar(contorno, PorFeicao(feicoes), $"INPE ({camada})", ct);
+        }
         catch (Exception e) when (FonteForaException.Indisponivel(e, ct))
         {
             log.LogWarning(e, "INPE fora ao consultar {Camada} de {Cod}", camada, cod);
@@ -165,15 +182,13 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         }
 
         var achados = new List<(string Ordem, JsonObject Ev)>();
-        var chaves = new List<string>();
-        var chaves2019 = new List<string>();
-        foreach (var f in feicoes)
+        var desde = new List<JsonNode>(); // as de 2019 em diante
+        for (var i = 0; i < feicoes.Count; i++)
         {
-            var a = f!["properties"]!.AsObject();
-            var chave = camada + ":" + Texto(a, prodes ? "uuid" : "gid");
-            var inter = await GuardarInpeEIntersectar(prodes ? "prodes" : "deter", contorno, chave, a, f["geometry"], ct);
-            if (inter <= 0.0001m) continue; // só encosta na divisa
-            chaves.Add(chave);
+            var f = feicoes[i]!;
+            var a = f["properties"]!.AsObject();
+            var inter = cruz.Areas.GetValueOrDefault(i.ToString());
+            if (inter <= AreaMinimaHa) continue; // só encosta na divisa
             var data = Texto(a, prodes ? "image_date" : "view_date") ?? "";
             var ev = new JsonObject();
             if (prodes)
@@ -181,39 +196,38 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                 ev["ano"] = a["year"]?.DeepClone();
                 ev["classe"] = Texto(a, "class_name");
                 ev["dataImagem"] = data;
-                if (a["year"] is JsonValue y && y.TryGetValue<int>(out var ano) && ano >= 2019) chaves2019.Add(chave);
+                if (a["year"] is JsonValue y && y.TryGetValue<int>(out var ano) && ano >= 2019) desde.Add(f);
             }
             else
             {
                 ev["data"] = data;
                 ev["classe"] = Texto(a, "classname");
             }
-            ev["sobreposicaoHa"] = inter;
+            ev["sobreposicaoHa"] = Arredondar(inter);
             achados.Add((data, ev));
         }
 
         var hoje = DateTimeOffset.Now.ToString("yyyy-MM-dd");
+        var semArea = cruz.SemArea > 0 ? $" {cruz.SemArea} feição(ões) vieram do INPE com contorno sem área e não puderam ser cruzadas." : "";
         if (achados.Count == 0)
-            return new(codigo, titulo, truncado ? "conferir" : "passa",
-                truncado ? $"A consulta ao INPE passou de {FonteInpe.Limite} feições na caixa do imóvel e foi cortada; sem cruzamento nas feições lidas. A conferir no MCR 2-9."
-                         : prodes ? "Nenhum polígono de desmatamento do PRODES cruza o imóvel." : "Nenhum alerta do DETER cruza o imóvel.",
-                fonte, FonteInpe.Link, hoje);
+            return new(codigo, titulo, truncado || cruz.SemArea > 0 ? "conferir" : "passa",
+                (truncado ? $"A consulta ao INPE passou de {FonteInpe.Limite} feições na caixa do imóvel e foi cortada; sem cruzamento nas feições lidas. A conferir no MCR 2-9."
+                         : prodes ? "Nenhum polígono de desmatamento do PRODES cruza o imóvel." : "Nenhum alerta do DETER cruza o imóvel.") + semArea,
+                fonte, FonteInpe.Link, hoje) { FonteFora = cruz.SemArea > 0 };
 
         // as feições podem se sobrepor entre si: os totais são a área da união, não a soma
-        var tabelaInpe = prodes ? "prodes" : "deter";
-        var total = await AreaUniao(tabelaInpe, "chave", contorno, chaves, ct);
-        var desde2019 = prodes && chaves2019.Count > 0 ? await AreaUniao(tabelaInpe, "chave", contorno, chaves2019, ct) : 0;
+        var desde2019 = desde.Count > 0 ? (await Cruzar(contorno, PorFeicao(desde), $"INPE ({camada})", ct)).Total : 0;
         const int mostrar = 50;
         var recentes = achados.OrderByDescending(x => x.Ordem, StringComparer.Ordinal).ToList();
         var evid = new JsonArray();
         foreach (var x in recentes.Take(mostrar)) evid.Add(x.Ev);
-        var sobre = $"{achados.Count} {(prodes ? "polígono(s) de desmatamento" : "alerta(s)")} sobre {Regras.Hectares(total)} ha do imóvel"
+        var sobre = $"{achados.Count} {(prodes ? "polígono(s) de desmatamento" : "alerta(s)")} sobre {Regras.Hectares(cruz.Total)} ha do imóvel"
             + (prodes ? $" ({Regras.Hectares(desde2019)} ha de 2019 em diante)" : "");
         var detalhe = sobre + ". A conferir no MCR 2-9."
             + (achados.Count > mostrar ? $" Lista dos {mostrar} mais recentes." : "")
-            + (truncado ? $" A consulta passou de {FonteInpe.Limite} feições e foi cortada: pode haver mais." : "");
+            + (truncado ? $" A consulta passou de {FonteInpe.Limite} feições e foi cortada: pode haver mais." : "") + semArea;
         // a data da ficha é a da consulta ao INPE; a data de cada imagem/alerta vai nas evidências
-        return new(codigo, titulo, "conferir", detalhe, fonte, FonteInpe.Link, hoje, evid);
+        return new(codigo, titulo, "conferir", detalhe, fonte, FonteInpe.Link, hoje, evid) { FonteFora = cruz.SemArea > 0 };
     }
 
     /// <summary>Floresta pública tipo B (não destinada) do CNFP que cruza o imóvel. Qualquer cruzamento vira "conferir" (MCR 2-9);
@@ -224,12 +238,15 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         Checagem SemDado(string motivo) => new("florestas_publicas", titulo, "sem_dado", motivo, FonteCnfp.Nome, FonteCnfp.Link, null);
         if (geom is null) return SemDado("Sem geometria do imóvel para cruzar com o Cadastro Nacional de Florestas Públicas.");
 
-        JsonArray feicoes; bool truncado = false;
+        JsonArray feicoes; bool truncado = false; Cruzamento cruz;
         var carga = await Bases.Vigente(banco, "cnfp", ct);
         try
         {
             if (carga is not null) feicoes = await Bases.QueCruzamImovel(banco, "cnfp_base", contorno, ct);
             else (feicoes, truncado) = await cnfp.QueCruzam(geom, ct);
+            // a consulta já filtra o tipo; a conferência é de segurança
+            feicoes = new JsonArray(feicoes.Where(f => Texto(f!["properties"]!.AsObject(), "tipo") == "TIPO B").Select(f => f!.DeepClone()).ToArray());
+            cruz = await Cruzar(contorno, PorFeicao(feicoes), "SFB (CNFP)", ct);
         }
         catch (Exception e) when (e is JsonException || FonteForaException.Indisponivel(e, ct))
         {
@@ -240,15 +257,11 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         // data da carga (ou da consulta à fonte); a edição do cadastro vai no nome da fonte
         var dataBase = carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd");
         var achados = new List<(decimal Ha, JsonObject Ev)>();
-        var chaves = new List<string>();
-        foreach (var f in feicoes)
+        for (var i = 0; i < feicoes.Count; i++)
         {
-            var a = f!["properties"]!.AsObject();
-            if (Texto(a, "tipo") != "TIPO B") continue; // a consulta já filtra; a conferência é de segurança
-            var chave = "cnfp:" + Texto(a, "fid");
-            var inter = await GuardarInpeEIntersectar("cnfp", contorno, chave, a, f["geometry"], ct);
-            if (inter <= 0.0001m) continue; // só encosta na divisa
-            chaves.Add(chave);
+            var a = feicoes[i]!["properties"]!.AsObject();
+            var inter = cruz.Areas.GetValueOrDefault(i.ToString());
+            if (inter <= AreaMinimaHa) continue; // só encosta na divisa
             achados.Add((inter, new JsonObject
             {
                 ["nome"] = Texto(a, "nome"),
@@ -257,38 +270,25 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                 ["uf"] = Texto(a, "uf"),
                 ["municipio"] = Texto(a, "municipio"),
                 ["areaFlorestaHa"] = Numero(a, "area_ha"),
-                ["sobreposicaoHa"] = inter,
+                ["sobreposicaoHa"] = Arredondar(inter),
             }));
         }
+        var semArea = cruz.SemArea > 0 ? $" {cruz.SemArea} floresta(s) vieram do SFB com contorno sem área e não puderam ser cruzadas." : "";
         if (achados.Count == 0)
-            return new("florestas_publicas", titulo, truncado ? "conferir" : "passa",
-                truncado ? $"A consulta ao CNFP passou de {FonteCnfp.Limite} florestas e foi cortada; sem cruzamento nas lidas. A conferir no MCR 2-9."
-                         : "Nenhuma floresta pública tipo B (sem destinação) cruza o imóvel.",
-                FonteCnfp.Nome, FonteCnfp.Link, dataBase);
+            return new("florestas_publicas", titulo, truncado || cruz.SemArea > 0 ? "conferir" : "passa",
+                (truncado ? $"A consulta ao CNFP passou de {FonteCnfp.Limite} florestas e foi cortada; sem cruzamento nas lidas. A conferir no MCR 2-9."
+                         : "Nenhuma floresta pública tipo B (sem destinação) cruza o imóvel.") + semArea,
+                FonteCnfp.Nome, FonteCnfp.Link, dataBase) { FonteFora = cruz.SemArea > 0 };
 
         // as florestas do CNFP podem se sobrepor entre si: o total é a área da união, não a soma
-        var total = await AreaUniao("cnfp", "chave", contorno, chaves, ct);
         var maiores = achados.OrderByDescending(x => x.Ha).ToList();
         var evid = new JsonArray();
         foreach (var x in maiores.Take(50)) evid.Add(x.Ev);
         var nomes = string.Join(", ", maiores.Take(3).Select(x => x.Ev["nome"]?.ToString()).Where(n => n is not null).Distinct());
-        var detalhe = $"{achados.Count} floresta(s) pública(s) tipo B sobre {Regras.Hectares(total)} ha do imóvel ({nomes}"
+        var detalhe = $"{achados.Count} floresta(s) pública(s) tipo B sobre {Regras.Hectares(cruz.Total)} ha do imóvel ({nomes}"
             + (achados.Count > 3 ? ", ..." : "") + "). Floresta pública sem destinação: a conferir no MCR 2-9."
-            + (truncado ? $" A consulta passou de {FonteCnfp.Limite} florestas e foi cortada: pode haver mais." : "");
-        return new("florestas_publicas", titulo, "conferir", detalhe, FonteCnfp.Nome, FonteCnfp.Link, dataBase, evid);
-    }
-
-    /// <summary>Hectares do imóvel cobertos pela união das feições guardadas (sem contar duas vezes a área sobreposta).
-    /// Tabela e coluna vêm só de constantes do código, nunca de entrada externa.</summary>
-    internal async Task<decimal> AreaUniao(string tabela, string coluna, byte[] contorno, List<string> chaves, CancellationToken ct)
-    {
-        await using var cmd = banco.CreateCommand($"""
-            select coalesce(round((st_area(st_union(st_intersection(st_geomfromewkb($1), c.geom))::geography) / 10000)::numeric, 4), 0)
-              from carta.{tabela} c where c.{coluna} = any($2)
-            """);
-        cmd.Parameters.AddWithValue(contorno);
-        cmd.Parameters.AddWithValue(chaves.ToArray());
-        return await cmd.ExecuteScalarAsync(ct) is decimal d ? d : 0;
+            + (truncado ? $" A consulta passou de {FonteCnfp.Limite} florestas e foi cortada: pode haver mais." : "") + semArea;
+        return new("florestas_publicas", titulo, "conferir", detalhe, FonteCnfp.Nome, FonteCnfp.Link, dataBase, evid) { FonteFora = cruz.SemArea > 0 };
     }
 
     /// <summary>Sobreposição informada pelo SICAR. Quando a camada é pública, a interseção de cada feição é recalculada no PostGIS
@@ -308,14 +308,17 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             try
             {
                 evid = new JsonArray();
-                foreach (var f in await car.NaCaixa(camada, campos!, Caixa.De(geom), ct))
+                var feicoes = await car.NaCaixa(camada, campos!, Caixa.De(geom), ct);
+                var cruz = await Cruzar(contorno, PorFeicao(feicoes), $"SICAR ({camada})", ct);
+                for (var i = 0; i < feicoes.Count; i++)
                 {
-                    var inter = await Intersectar(contorno, f!["geometry"], ct);
-                    if (inter <= 0.0001m) continue;
+                    var f = feicoes[i]!;
+                    var inter = cruz.Areas.GetValueOrDefault(i.ToString());
+                    if (inter <= AreaMinimaHa) continue;
                     var o = new JsonObject();
                     foreach (var c in campos!.Split(','))
                         o[c] = f["properties"]![c]?.DeepClone();
-                    o["sobreposicaoHa"] = inter;
+                    o["sobreposicaoHa"] = Arredondar(inter);
                     evid.Add(o);
                 }
             }
@@ -365,7 +368,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>Guarda o contorno do imóvel e devolve a área em hectares e o contorno já corrigido (EWKB); null (e nada guardado) se, corrigido, ele não tiver área.</summary>
+    /// <summary>Guarda o contorno do imóvel e devolve a área em hectares e o contorno já corrigido, só com polígonos (EWKB e GeoJSON); null (e nada guardado) se, corrigido, ele não tiver área.</summary>
     async Task<ImovelGuardado?> GuardarImovel(string cod, JsonObject p, JsonNode geom, CancellationToken ct)
     {
         await using var cmd = banco.CreateCommand("""
@@ -375,40 +378,72 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
              where round((st_area(g::geography) / 10000)::numeric, 4) > 0
             on conflict (cod_imovel) do update
                set propriedades = excluded.propriedades, geom = excluded.geom, area_ha = excluded.area_ha, buscado_em = now()
-            returning area_ha, st_asewkb(geom)
+            returning area_ha, st_asewkb(geom), st_asgeojson(st_forcepolygoncw(geom), 15)
             """);
         cmd.Parameters.AddWithValue(cod);
         cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, p.ToJsonString());
         cmd.Parameters.AddWithValue(geom.ToJsonString());
-        await using var r = await cmd.ExecuteReaderAsync(ct);
-        return await r.ReadAsync(ct) ? new(r.GetDecimal(0), r.GetFieldValue<byte[]>(1)) : null;
+        try
+        {
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            return await r.ReadAsync(ct) ? new(r.GetDecimal(0), r.GetFieldValue<byte[]>(1), JsonNode.Parse(r.GetString(2))!) : null;
+        }
+        catch (PostgresException e) when (e.SqlState == ErroDoPostgis)
+        {
+            log.LogWarning(e, "Contorno de {Cod} não é uma geometria válida", cod);
+            return null;
+        }
     }
 
-    sealed record ImovelGuardado(decimal AreaHa, byte[] Contorno);
+    /// <summary>Contorno em GeoJSON com o anel de fora em sentido horário, como os serviços ArcGIS esperam.</summary>
+    sealed record ImovelGuardado(decimal AreaHa, byte[] Contorno, JsonNode GeoJson);
 
-    /// <summary>Hectares do contorno cobertos por cada TAD (a união das suas feições) e pela união dos que passam de
-    /// AreaMinimaHa. Só calcula: o que aparece no mapa é gravado com a ficha (GuardarFicha).</summary>
-    internal async Task<(Dictionary<string, decimal> PorTad, decimal Total)> AreasEmbargos(byte[] contorno,
-        List<(string Tad, List<JsonNode> Geoms)> embargos, CancellationToken ct)
+    /// <summary>Código que o PostGIS usa para geometria que não consegue ler ou calcular (GeoJSON malformado, anel aberto).</summary>
+    const string ErroDoPostgis = "XX000";
+
+    /// <summary>Hectares do imóvel cobertos por item (sem arredondar), pela união dos que passam de AreaMinimaHa, e quantas feições
+    /// não têm área depois de corrigidas: essas não cruzam com nada, então a consulta não está completa.</summary>
+    internal sealed record Cruzamento(Dictionary<string, decimal> Areas, decimal Total, int SemArea);
+
+    /// <summary>Cruza o contorno com as geometrias desta avaliação, cada item valendo a união das suas feições. Só calcula, sem
+    /// gravar nem reler: outra consulta ao mesmo tempo não interfere. Geometria que o PostGIS não lê conta como fonte fora.</summary>
+    internal async Task<Cruzamento> Cruzar(byte[] contorno, List<(string Item, List<JsonNode> Geoms)> itens, string fonte, CancellationToken ct)
     {
-        var porTad = new Dictionary<string, decimal>();
+        var areas = new Dictionary<string, decimal>();
         decimal total = 0;
+        var semArea = 0;
+        if (itens.Count == 0) return new(areas, 0, 0);
         await using var cmd = banco.CreateCommand($"""
-            with t as ({SqlTads("$2")}),
-            c as (
-              select tad, g, coalesce(round((st_area(g::geography) / 10000)::numeric, 4), 0) ha
-                from (select t.tad, st_intersection(st_geomfromewkb($1), t.geom) g from t) x)
-            select tad, ha,
-                   (select coalesce(round((st_area(st_union(g)::geography) / 10000)::numeric, 4), 0) from c where ha > $3)
+            with t as materialized ({SqlTads("$2")}),
+            c as materialized (
+              select tad, sem_area, g, coalesce(st_area(g::geography) / 10000, 0)::numeric ha
+                from (select t.tad, t.sem_area, st_intersection(st_geomfromewkb($1), t.geom) g from t) x)
+            select tad, ha, sem_area, (select coalesce(st_area(st_union(g)::geography) / 10000, 0)::numeric from c where ha > $3)
               from c
             """);
         cmd.Parameters.AddWithValue(contorno);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, ListaTads(embargos));
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, ListaTads(itens));
         cmd.Parameters.AddWithValue(AreaMinimaHa);
-        await using var r = await cmd.ExecuteReaderAsync(ct);
-        while (await r.ReadAsync(ct)) { porTad[r.GetString(0)] = r.GetDecimal(1); total = r.GetDecimal(2); }
-        return (porTad, total);
+        try
+        {
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                areas[r.GetString(0)] = r.GetDecimal(1);
+                semArea += (int)r.GetInt64(2);
+                total = r.GetDecimal(3);
+            }
+        }
+        catch (PostgresException e) when (e.SqlState == ErroDoPostgis)
+        {
+            throw new FonteForaException($"{fonte}: contorno que não é uma geometria válida ({e.MessageText})");
+        }
+        return new(areas, total, semArea);
     }
+
+    /// <summary>Cada feição como um item, identificado pela posição na lista.</summary>
+    static List<(string Item, List<JsonNode> Geoms)> PorFeicao(IEnumerable<JsonNode?> feicoes) =>
+        feicoes.Select((f, i) => (i.ToString(), f!["geometry"] is { } g ? new List<JsonNode> { g } : [])).ToList();
 
     static string ListaTads(List<(string Tad, List<JsonNode> Geoms)> embargos) =>
         new JsonArray(embargos.Where(e => e.Geoms.Count > 0).Select(e => (JsonNode)new JsonObject
@@ -420,46 +455,15 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
     static string SqlPoligono(string geojson) =>
         $"st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson({geojson}), 4326)), 3))";
 
-    /// <summary>Linhas (tad, geom) da lista de <see cref="ListaTads"/>, cada TAD com a união das suas feições.</summary>
+    /// <summary>Linhas (tad, geom, sem_area) da lista de <see cref="ListaTads"/>: cada TAD com a união das suas feições e quantas
+    /// delas não têm área.</summary>
     static string SqlTads(string parametro) => $"""
-        select x->>'tad' tad,
-               (select st_multi(st_collectionextract(st_makevalid(st_union({SqlPoligono("g::text")})), 3))
-                  from jsonb_array_elements(x->'g') g) geom
-          from jsonb_array_elements({parametro}::jsonb) x
+        select x->>'tad' tad, u.geom, u.sem_area
+          from jsonb_array_elements({parametro}::jsonb) x,
+               lateral (select st_multi(st_collectionextract(st_makevalid(st_union(p.geom)), 3)) geom,
+                               count(*) filter (where p.geom is null or st_area(p.geom) = 0) sem_area
+                          from (select {SqlPoligono("g::text")} geom from jsonb_array_elements(x->'g') g) p) u
         """;
-
-    /// <summary>Guarda a feição do INPE (carta.prodes ou carta.deter) e devolve os hectares do imóvel que ela cobre.</summary>
-    async Task<decimal> GuardarInpeEIntersectar(string tabela, byte[] contorno, string chave, JsonObject atributos, JsonNode? geom, CancellationToken ct)
-    {
-        if (geom is null) return 0;
-        // o nome da tabela vem só de constantes do código (prodes, deter, cnfp), nunca de entrada externa
-        await using var cmd = banco.CreateCommand($"""
-            with g as (select st_multi(st_collectionextract(st_makevalid(st_setsrid(st_geomfromgeojson($3), 4326)), 3)) g),
-            ins as (
-              insert into carta.{tabela} (chave, atributos, geom)
-              select $1, $2, g from g
-              on conflict (chave) do update set atributos = excluded.atributos, geom = excluded.geom, buscado_em = now()
-            )
-            select coalesce(round((st_area(st_intersection(st_geomfromewkb($4), g.g)::geography) / 10000)::numeric, 4), 0) from g
-            """);
-        cmd.Parameters.AddWithValue(chave);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, atributos.ToJsonString());
-        cmd.Parameters.AddWithValue(geom.ToJsonString());
-        cmd.Parameters.AddWithValue(contorno);
-        return await cmd.ExecuteScalarAsync(ct) is decimal d ? d : 0;
-    }
-
-    /// <summary>Hectares do contorno cobertos pela geometria.</summary>
-    async Task<decimal> Intersectar(byte[] contorno, JsonNode? geom, CancellationToken ct)
-    {
-        if (geom is null) return 0;
-        await using var cmd = banco.CreateCommand($"""
-            select coalesce(round((st_area(st_intersection(st_geomfromewkb($1), {SqlPoligono("$2")})::geography) / 10000)::numeric, 4), 0)
-            """);
-        cmd.Parameters.AddWithValue(contorno);
-        cmd.Parameters.AddWithValue(geom.ToJsonString());
-        return await cmd.ExecuteScalarAsync(ct) is decimal d ? d : 0;
-    }
 
     /// <summary>Mapa do painel: contorno do imóvel e dos embargos listados na ficha, com as geometrias desta mesma avaliação.</summary>
     async Task<string?> MontarMapa(string cod, JsonNode geom, List<(string Tad, List<JsonNode> Geoms)> embargos, CancellationToken ct)
@@ -481,6 +485,16 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         return await cmd.ExecuteScalarAsync(ct) as string;
     }
 
+    /// <summary>A ficha gerada em <paramref name="em"/> (o consultadoEm que ela traz), mesmo já vencida: é a que está na tela de quem
+    /// pede o laudo. Null se a guardada já é outra.</summary>
+    public async Task<Ficha?> FichaDe(string cod, string em, CancellationToken ct)
+    {
+        await using var cmd = banco.CreateCommand("select ficha::text from carta.ficha where cod_imovel = $1 and ficha->>'consultadoEm' = $2");
+        cmd.Parameters.AddWithValue(cod);
+        cmd.Parameters.AddWithValue(em);
+        return await cmd.ExecuteScalarAsync(ct) is string s ? JsonSerializer.Deserialize<Ficha>(s, Json.Opcoes) : null;
+    }
+
     /// <summary>Mapa guardado com a ficha; null se não há ficha ou se ela saiu sem geometria.</summary>
     public async Task<string?> Mapa(string cod, CancellationToken ct) => (await MapaDaFicha(cod, null, ct)).Mapa;
 
@@ -499,5 +513,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
     // ---------- utilitários ----------
 
     static string? Texto(JsonObject o, string k) => o[k] is JsonValue v && v.ToString() is { Length: > 0 } s ? s : null;
+    static decimal Arredondar(decimal ha) => Math.Round(ha, 4);
+    static readonly System.Globalization.CultureInfo Br = new("pt-BR");
     static decimal Numero(JsonObject o, string k) => o[k] is JsonValue v && v.TryGetValue<double>(out var d) ? Math.Round((decimal)d, 4) : 0;
 }

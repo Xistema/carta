@@ -36,7 +36,7 @@ public class DefeitosTests(Site site) : IAsyncLifetime
     {
         site.Rede = null;
         await Limpar();
-        await Executar("update carta.carga set registros = 0, carregado_em = now() where base = 'ibama'");
+        await Executar("update carta.carga set registros = 1, carregado_em = now() where base = 'ibama'");
     }
 
     async Task Limpar()
@@ -46,6 +46,8 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         await Executar($"delete from carta.imovel where cod_imovel in ('{A}', '{B}')");
     }
 
+    string bioma = "\"1\"", embargadaCar = "0";
+
     HttpResponseMessage Responder(HttpRequestMessage r, CancellationToken ct)
     {
         var url = Uri.UnescapeDataString(r.RequestUri!.ToString());
@@ -54,7 +56,7 @@ public class DefeitosTests(Site site) : IAsyncLifetime
             var cod = imoveis.Keys.Single(url.Contains);
             return Json($$$"""
                 {"features":[{"type":"Feature","geometry":{{{imoveis[cod] ?? "null"}}},"properties":{"cod_imovel":"{{{cod}}}","uf":"MT",
-                 "municipio":"Teste","bioma":"1","modulos_rurais":1,"status_imovel":"AT","sobreposicao_area_embargada":0}}]}
+                 "municipio":"Teste","bioma":{{{bioma}}},"modulos_rurais":1,"status_imovel":"AT","sobreposicao_area_embargada":{{{embargadaCar}}}}}]}
                 """);
         }
         if (r.RequestUri.Host == "terrabrasilis.dpi.inpe.br") Interlocked.Exchange(ref aoChamarInpe, null)?.Invoke();
@@ -158,6 +160,8 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         }
         var f = await Avaliador().Avaliar(A, false, default);
         Assert.Contains(f!.Checagens, c => c.Detalhe.Contains("indisponível agora"));
+        Assert.Equal("conferir", f.Resultado); // sem a checagem, nunca "apto"
+        Assert.Contains(f.NaoVerificados, t => !t.StartsWith("Cadastro de empregadores"));
         // o laudo pedido em seguida sai da mesma ficha, sem repetir as consultas às fontes
         Assert.Equal(f.ConsultadoEm, (await Avaliador().Avaliar(A, false, default))!.ConsultadoEm, TimeSpan.FromMilliseconds(1));
         Assert.Equal(1L, await Contar($"select count(*) from carta.ficha where cod_imovel = '{A}' and valida_ate between now() and now() + interval '10 minutes'"));
@@ -167,7 +171,45 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         await Executar($"update carta.ficha set valida_ate = now() where cod_imovel = '{A}'");
         f = await Avaliador().Avaliar(A, false, default);
         Assert.DoesNotContain(f!.Checagens, c => c.Detalhe.Contains("indisponível agora"));
+        Assert.Equal("apto", f.Resultado);
         Assert.Equal(1L, await Contar($"select count(*) from carta.ficha where cod_imovel = '{A}' and valida_ate > now() + interval '23 hours'"));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("\"9\"")]
+    public async Task Bioma_desconhecido_pede_conferencia_do_desmatamento(string codigo)
+    {
+        bioma = codigo;
+        var f = await Avaliador().Avaliar(A, false, default);
+        Assert.Equal("conferir", f!.Resultado);
+        Assert.All(f.Checagens.Where(c => c.Codigo is "prodes" or "deter"), c => Assert.Equal("conferir", c.Resultado));
+        Assert.Contains("Desmatamento (PRODES)", f.NaoVerificados);
+    }
+
+    [Fact]
+    public async Task Bioma_sem_deter_publicado_continua_apto()
+    {
+        bioma = "\"3\"";
+        var f = await Avaliador().Avaliar(A, false, default);
+        Assert.Equal("apto", f!.Resultado);
+        Assert.Equal("sem_dado", f.Checagens.Single(c => c.Codigo == "deter").Resultado);
+    }
+
+    [Fact]
+    public async Task Embargo_apontado_so_pelo_car_pede_conferencia()
+    {
+        embargadaCar = "2.5";
+        var f = await Avaliador().Avaliar(A, false, default);
+        Assert.Equal("conferir", f!.Checagens.Single(c => c.Codigo == "embargo_ibama").Resultado);
+        Assert.Equal("conferir", f.Resultado);
+    }
+
+    [Fact]
+    public async Task Carga_vazia_nao_vale_como_vigente()
+    {
+        await Executar("update carta.carga set registros = 0, carregado_em = now() where base = 'ibama'");
+        Assert.Null(await Bases.Vigente(site.Banco, "ibama", default));
     }
 
     [Fact]

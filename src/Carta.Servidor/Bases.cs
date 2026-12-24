@@ -17,7 +17,7 @@ public static class Bases
 
     public sealed record Carga(int Registros, DateOnly? Versao, DateTimeOffset CarregadoEm);
 
-    /// <summary>Carga vigente da base, ou null se nunca carregada ou vencida.</summary>
+    /// <summary>Carga vigente da base, ou null se nunca carregada, vazia ou vencida.</summary>
     public static async Task<Carga?> Vigente(NpgsqlDataSource banco, string base_, CancellationToken ct)
     {
         await using var cmd = banco.CreateCommand("select registros, versao, carregado_em from carta.carga where base = $1");
@@ -26,7 +26,7 @@ public static class Bases
         if (!await r.ReadAsync(ct)) return null;
         var c = new Carga(r.GetInt32(0), r.IsDBNull(1) ? null : DateOnly.FromDateTime(r.GetDateTime(1)),
             new DateTimeOffset(r.GetDateTime(2)));
-        return DateTimeOffset.Now - c.CarregadoEm <= Validade[base_] ? c : null;
+        return c.Registros > 0 && DateTimeOffset.Now - c.CarregadoEm <= Validade[base_] ? c : null;
     }
 
     /// <summary>Data a mostrar na ficha ("consulta em"): o dia em que a cópia local foi baixada da fonte. A versão (no IBAMA, a

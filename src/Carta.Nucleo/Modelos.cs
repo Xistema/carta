@@ -10,6 +10,10 @@ public sealed record Checagem(string Codigo, string Titulo, string Resultado, st
     /// <summary>A fonte não respondeu e a checagem saiu incompleta: a ficha vale poucos minutos no cache. Não aparece na resposta.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool FonteFora { get; init; }
+
+    /// <summary>A checagem não pôde ser feita por falta de dado do imóvel (bioma não informado ou desconhecido). Não aparece na resposta.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool NaoFeita { get; init; }
 }
 
 public sealed record Ficha(

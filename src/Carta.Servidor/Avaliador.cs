@@ -53,7 +53,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
 
         var ficha = new Ficha(cod, Texto(p, "uf") ?? cod[..2], Texto(p, "municipio") ?? "", bioma,
             p["modulos_rurais"]?.GetValue<int>(), area, Texto(p, "status_imovel") ?? "", Texto(p, "situacao_analise"),
-            resultado, resumo, checagens, checagens.Where(c => c.Resultado == "sem_dado").Select(c => c.Titulo).ToList(),
+            resultado, resumo, checagens, checagens.Where(c => c.Resultado == "sem_dado" || c.FonteFora || c.NaoFeita).Select(c => c.Titulo).ToList(),
             Regras.Referencia, DateTimeOffset.Now);
         var mapa = geom is null ? null : await MontarMapa(cod, geom, noMapa, ct);
         // com fonte fora a ficha sai incompleta: guardada pelo dia, ela esconderia a volta da fonte
@@ -122,6 +122,11 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                 ["sobreposicaoHa"] = inter,
             });
         }
+        // o CAR aponta embargo e o cruzamento não achou: base incompleta ou contorno diferente, alguém precisa olhar
+        if (evid.Count == 0 && segundoCar > 0)
+            return new("embargo_ibama", titulo, "conferir",
+                $"O CAR aponta {segundoCar:0.####} ha de sobreposição com área embargada, mas nenhum embargo da base do IBAMA cruza o imóvel.",
+                FonteIbama.Nome, FonteIbama.Link, carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"));
         return evid.Count == 0
             ? new("embargo_ibama", titulo, "passa", "Nenhum embargo do IBAMA cruza o imóvel.", FonteIbama.Nome, FonteIbama.Link,
                 carga is not null ? Bases.DataBase(carga) : DateTimeOffset.Now.ToString("yyyy-MM-dd"))
@@ -142,17 +147,18 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
 
         var camada = prodes ? Regras.CamadaProdes(bioma) : Regras.CamadaDeter(bioma);
         if (geom is null) return SemDado("Sem geometria do imóvel para cruzar com a base do INPE.");
-        if (camada is null)
-            return SemDado(bioma is null || !prodes
-                ? $"O INPE não publica {(prodes ? "o PRODES" : "o DETER")} para o bioma {bioma ?? "do imóvel (não informado)"}."
-                : $"Bioma '{bioma}' sem camada do PRODES.");
+        // todo bioma conhecido tem PRODES: sem camada dele, não se sabe onde procurar, e a checagem não foi feita
+        if (Regras.CamadaProdes(bioma) is null)
+            return SemDado($"Bioma do imóvel {(bioma is null ? "não informado" : $"não reconhecido ('{bioma}')")} no CAR: {(prodes ? "o PRODES" : "o DETER")} não foi consultado.")
+                with { Resultado = "conferir", NaoFeita = true };
+        if (camada is null) return SemDado($"O INPE não publica o DETER para o bioma {bioma}.");
 
         JsonArray feicoes; bool truncado;
         try { (feicoes, truncado) = await inpe.NaCaixa(camada, Caixa.De(geom), ct); }
         catch (Exception e) when (FonteForaException.Indisponivel(e, ct))
         {
             log.LogWarning(e, "INPE fora ao consultar {Camada} de {Cod}", camada, cod);
-            return SemDado($"Base do INPE ({camada}) indisponível agora.") with { FonteFora = true };
+            return SemDado($"Base do INPE ({camada}) indisponível agora.") with { Resultado = "conferir", FonteFora = true };
         }
 
         var achados = new List<(string Ordem, JsonObject Ev)>();
@@ -225,7 +231,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         catch (Exception e) when (e is JsonException || FonteForaException.Indisponivel(e, ct))
         {
             log.LogWarning(e, "SFB fora ao consultar o CNFP de {Cod}", cod);
-            return SemDado("Base do Serviço Florestal Brasileiro (CNFP) indisponível agora.") with { FonteFora = true };
+            return SemDado("Base do Serviço Florestal Brasileiro (CNFP) indisponível agora.") with { Resultado = "conferir", FonteFora = true };
         }
 
         // data da carga (ou da consulta à fonte); a edição do cadastro vai no nome da fonte

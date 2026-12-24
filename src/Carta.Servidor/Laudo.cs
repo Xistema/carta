@@ -97,7 +97,7 @@ public static class Laudo
             {
                 t.Span("Laudo automático, feito com dados públicos consultados na data indicada em cada linha. ");
                 t.Span("Não substitui a análise da instituição financeira nem certidões oficiais. ");
-                t.Span("\"Sem dado\" significa que a base ainda não está ligada ao CARta: a checagem precisa ser feita por outro meio. ");
+                t.Span("\"Sem dado\" significa que a checagem não foi feita, porque a base não está ligada ao CARta ou não é publicada para o bioma do imóvel: ela precisa ser feita por outro meio. ");
                 t.Span("A base pública do CAR não informa o titular do imóvel: checagens por CPF/CNPJ (embargos em nome do produtor, ");
                 t.Span("cadastro de empregadores do MTE) são consultadas à parte.");
             });

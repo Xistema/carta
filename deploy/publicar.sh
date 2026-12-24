@@ -92,8 +92,8 @@ pacote=/root/carta-$rel; guarda=/root/carta-antes-$rel
 mkdir -p $guarda/unidades /var/backups/carta
 cp -a /etc/systemd/system/carta*.service /etc/systemd/system/carta*.timer $guarda/unidades/
 
-# backup do banco (sem as bases nacionais, que a carga refaz) e só os 10 últimos
-runuser -u postgres -- pg_dump -Fc --exclude-table-data=carta.ibama_base --exclude-table-data=carta.cnfp_base carta \
+# backup do banco (sem as bases nacionais nem o registro das cargas: restaurado sozinho, ele daria por vigente uma base vazia) e só os 10 últimos
+runuser -u postgres -- pg_dump -Fc --exclude-table-data=carta.ibama_base --exclude-table-data=carta.cnfp_base --exclude-table-data=carta.carga carta \
   > /var/backups/carta/carta-$rel.dump
 ls -1t /var/backups/carta/carta-*.dump | tail -n +11 | xargs -r rm -f
 

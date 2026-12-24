@@ -63,8 +63,10 @@ function desenharMapa(gj) {
       : { color: "#e53935", weight: 2, fillColor: "#e53935", fillOpacity: 0.35 },
     onEachFeature: (ft, l) => l.bindTooltip(esc(ft.properties.nome))
   }).addTo(mapa);
-  const imovel = gj.features.filter(ft => ft.properties.tipo === "imovel");
-  mapa.fitBounds(L.geoJSON({ type: "FeatureCollection", features: imovel.length ? imovel : gj.features }).getBounds(), { padding: [20, 20] });
+  const feicoes = gj.features || [];
+  if (!feicoes.length) return;
+  const imovel = feicoes.filter(ft => ft.properties.tipo === "imovel");
+  mapa.fitBounds(L.geoJSON({ type: "FeatureCollection", features: imovel.length ? imovel : feicoes }).getBounds(), { padding: [20, 20] });
 }
 
 async function consultar(cod, doc) {

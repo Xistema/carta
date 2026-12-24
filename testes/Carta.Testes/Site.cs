@@ -43,7 +43,7 @@ public sealed class Site : WebApplicationFactory<Program>, IAsyncLifetime
         await using (var cmd = Banco.CreateCommand(sql)) await cmd.ExecuteNonQueryAsync();
         await using var limpa = Banco.CreateCommand(
             "truncate carta.consulta, carta.chave restart identity cascade; truncate carta.ibama_base, carta.mte_empregador; "
-            + "insert into carta.carga (base, registros) values ('ibama', 0) on conflict (base) do update set carregado_em = now()");
+            + "insert into carta.carga (base, registros) values ('ibama', 1) on conflict (base) do update set registros = 1, carregado_em = now()");
         await limpa.ExecuteNonQueryAsync();
     }
 

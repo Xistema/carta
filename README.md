@@ -22,6 +22,8 @@ Protótipo. O resultado **não substitui** a análise da instituição financeir
 
 CNFP: a consulta manda o polígono do imóvel ao ArcGIS do SFB (no máximo 500 florestas por consulta; se passar, a ficha avisa), a interseção exata é feita no PostGIS (`carta.cnfp`) e o total sobreposto é a área da união (as florestas do cadastro podem se sobrepor entre si). A edição do cadastro (2024, retificada em 17/07/2025) vem no nome da fonte; a data da ficha é a da consulta. Há edições mais novas (2025 e 2025_2) só como shapefile para baixar, ainda não ligadas. Não há carga: a fonte é consultada ao vivo.
 
+Checagem que não pôde ser feita (INPE, SFB ou IBAMA fora do ar, ou bioma não informado ou desconhecido) sai "conferir", e o imóvel nunca fica "apto" por falta dela. O mesmo vale quando o CAR aponta embargo e nenhum da base do IBAMA cruza o imóvel.
+
 PRODES e DETER: a camada vem do bioma informado pelo SICAR; busca por caixa (BBOX) do imóvel, no máximo 2000 feições por consulta (se passar, a ficha avisa), e a interseção exata é feita no PostGIS (`carta.prodes`, `carta.deter`). Sem cruzamento = passa; base do INPE fora do ar = sem dado. A ficha lista as 50 ocorrências mais recentes.
 
 Data de cada checagem ("consulta em" no laudo): o dia em que a fonte foi consultada; nas bases guardadas no PostGIS, o dia em que a cópia foi baixada. A data de cada embargo, imagem do PRODES ou alerta do DETER vai nas evidências. O laudo sai com `Cache-Control: no-store` (o Cloudflare guarda `.pdf` por padrão).

@@ -20,7 +20,21 @@ public sealed record Ficha(
     string CodImovel, string Uf, string Municipio, string? Bioma, int? ModulosFiscais, decimal? AreaHa,
     string Status, string? SituacaoAnalise,
     string Resultado, string Resumo, IReadOnlyList<Checagem> Checagens, IReadOnlyList<string> NaoVerificados,
-    string Referencia, DateTimeOffset ConsultadoEm);
+    string Referencia, DateTimeOffset ConsultadoEm)
+{
+    /// <summary>A ficha que o painel devolve sem chave: sem o nome do embargado, que pode ser pessoa física. Tirado na saída, e não ao
+    /// gravar, para valer também nas fichas já guardadas.</summary>
+    public Ficha SemNomeDoEmbargado() => this with
+    {
+        Checagens = Checagens.Select(c =>
+        {
+            if (c.Codigo != "embargo_ibama" || c.Evidencias is null) return c;
+            var evid = c.Evidencias.DeepClone();
+            foreach (var e in evid.AsArray()) e!.AsObject().Remove("embargado");
+            return c with { Evidencias = evid };
+        }).ToList(),
+    };
+}
 
 public static class Json
 {

@@ -18,13 +18,13 @@ Protótipo. O resultado **não substitui** a análise da instituição financeir
 | Desmatamento anual (interseção geométrica, com ano e hectares sobrepostos) | INPE, PRODES (TerraBrasilis, WFS `geoserver/ows`; `yearly_deforestation` de cada bioma) | conferir ("a conferir no MCR 2-9"; não decide vedação) |
 | Alertas de desmatamento (data, classe e hectares sobrepostos) | INPE, DETER (TerraBrasilis; `deter-amz:deter_amz` e `deter-cerrado-nb:deter_cerrado`) | conferir; só Amazônia e Cerrado, nos outros biomas **sem dado** |
 | Cadastro de empregadores (trabalho análogo ao de escravo, "lista suja") | MTE, lista oficial em gov.br carregada em `carta.mte_empregador` | impede se o CPF/CNPJ consta (CNPJ também pela raiz, com aviso); passa citando a versão da lista; sem dado se a lista não foi carregada ou se a consulta é só pelo CAR (a base do CAR não informa o titular) |
-| Floresta pública não destinada (tipo B) | SFB, Cadastro Nacional de Florestas Públicas (ArcGIS `mapas.florestal.gov.br`, item "CNFP Atualização 2024 Retificado", camada com `tipo = 'TIPO B'`, ou seja `protecao = 'SEM DESTINACAO'`) | conferir ("a conferir no MCR 2-9", com nome, código, categoria e hectares sobrepostos); sem cruzamento passa; base fora do ar = sem dado. Floresta tipo A (já destinada) não entra |
+| Floresta pública não destinada (tipo B) | SFB, Cadastro Nacional de Florestas Públicas (ArcGIS `mapas.florestal.gov.br`, item "CNFP Atualização 2024 Retificado", camada com `tipo = 'TIPO B'`, ou seja `protecao = 'SEM DESTINACAO'`) | conferir ("a conferir no MCR 2-9", com nome, código, categoria e hectares sobrepostos); sem cruzamento passa; base fora do ar = conferir. Floresta tipo A (já destinada) não entra |
 
-CNFP: a consulta manda o polígono do imóvel ao ArcGIS do SFB (no máximo 500 florestas por consulta; se passar, a ficha avisa), a interseção exata é feita no PostGIS e o total sobreposto é a área da união (as florestas do cadastro podem se sobrepor entre si). A edição do cadastro (2024, retificada em 17/07/2025) vem no nome da fonte; a data da ficha é a da consulta. Há edições mais novas (2025 e 2025_2) só como shapefile para baixar, ainda não ligadas. Não há carga: a fonte é consultada ao vivo.
+CNFP: as florestas tipo B ficam numa cópia local (`carta.cnfp_base`), recarregada toda semana (domingo, `deploy/carta-cnfp.timer`) e válida por 15 dias. Sem cópia válida, a consulta manda o polígono do imóvel ao ArcGIS do SFB (no máximo 500 florestas por consulta; se passar, a ficha avisa). A interseção exata é feita no PostGIS e o total sobreposto é a área da união (as florestas do cadastro podem se sobrepor entre si). A edição do cadastro (2024, retificada em 17/07/2025) vem no nome da fonte; a data da ficha é a da cópia ou, na consulta direta, a do dia. Há edições mais novas (2025 e 2025_2) só como shapefile para baixar, ainda não ligadas.
 
 Checagem que não pôde ser feita (INPE, SFB ou IBAMA fora do ar, ou bioma não informado ou desconhecido) sai "conferir", e o imóvel nunca fica "apto" por falta dela. O mesmo vale quando o CAR aponta embargo e nenhum da base do IBAMA cruza o imóvel.
 
-PRODES e DETER: a camada vem do bioma informado pelo SICAR; busca por caixa (BBOX) do imóvel, no máximo 2000 feições por consulta (se passar, a ficha avisa), e a interseção exata é feita no PostGIS. Sem cruzamento = passa; base do INPE fora do ar = sem dado. A ficha lista as 50 ocorrências mais recentes.
+PRODES e DETER: a camada vem do bioma informado pelo SICAR; busca por caixa (BBOX) do imóvel, no máximo 2000 feições por consulta (se passar, a ficha avisa), e a interseção exata é feita no PostGIS. Sem cruzamento = passa; base do INPE fora do ar = conferir. A ficha lista as 50 ocorrências mais recentes.
 
 Data de cada checagem ("consulta em" no laudo): o dia em que a fonte foi consultada; nas bases guardadas no PostGIS, o dia em que a cópia foi baixada. A data de cada embargo, imagem do PRODES ou alerta do DETER vai nas evidências. O laudo sai com `Cache-Control: no-store` (o Cloudflare guarda `.pdf` por padrão).
 
@@ -42,7 +42,7 @@ Chave no cabeçalho `X-Api-Key` (guardada só como hash SHA-256 em `carta.chave`
 
 Erros: `400` código ou documento inválido; `401` sem chave; `404` imóvel inexistente na base pública; `503` fonte pública fora do ar.
 
-O painel (`/`) usa as mesmas rotas sob `/p`, sem chave, limitado a 20 consultas por minuto por IP. Toda consulta é registrada em `carta.consulta`.
+O painel (`/`) usa as mesmas rotas sob `/p`, sem chave, limitado a 20 consultas por minuto por IP. A ficha do painel não traz o nome do embargado (`embargado`, nas evidências do embargo do IBAMA), que só sai na API com chave. Toda consulta é registrada em `carta.consulta`.
 
 ## Rodar
 
@@ -81,4 +81,6 @@ values ('minha-chave', encode(sha256('VALOR'::bytea), 'hex'), 'teste');
 
 ## Licença
 
-MIT. O PDF usa QuestPDF (licença Community).
+O código do CARta é MIT. O laudo em PDF usa a biblioteca QuestPDF, que tem licença própria, e aqui é usada na licença Community.
+
+**Órgão público que for instalar o CARta:** a licença Community do QuestPDF não vale para órgãos e entidades públicas (exceto instituições de ensino) nem para empresas de capital aberto, seja qual for a receita (`LICENSE.md` do pacote 2026.9.2). O órgão precisa de uma licença paga do QuestPDF em seu nome ou trocar a biblioteca do laudo, que está só em `src/Carta.Servidor/Laudo.cs`. A ficha, o mapa e a API não dependem dela.

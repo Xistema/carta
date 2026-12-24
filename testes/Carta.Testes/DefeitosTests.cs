@@ -834,4 +834,24 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         // pelo túnel (local), cada cliente tem o seu limite
         for (var i = 1; i <= 21; i++) Assert.Equal(400, await Pedir("127.0.0.1", 100 + i));
     }
+
+    [Fact]
+    public async Task Nome_do_embargado_nao_sai_no_painel_sem_chave()
+    {
+        const string nome = "FULANO DE TESTE";
+        await Embargo(1, "T120-1", QuadraA);
+        await Executar($$"""update carta.ibama_base set atributos = atributos || '{"nome_embargado":"{{nome}}"}' where objectid = 1""");
+        using var c = Cliente();
+        foreach (var vez in new[] { "ficha nova", "ficha guardada" })
+        {
+            var corpo = await c.GetStringAsync($"/p/car/{A}");
+            Assert.True(corpo.Contains("T120-1"), $"{vez}: o embargo sumiu da ficha");
+            Assert.False(corpo.Contains(nome) || corpo.Contains("\"embargado\""), $"{vez}: o nome do embargado saiu sem chave");
+        }
+
+        const string chave = "chave-teste-120";
+        await Executar($"insert into carta.chave (nome, hash, ativa) values ('t120', encode(sha256('{chave}'), 'hex'), true)");
+        c.DefaultRequestHeaders.Add("X-Api-Key", chave);
+        Assert.Contains(nome, await c.GetStringAsync($"/v1/car/{A}")); // com chave, a API mantém o campo
+    }
 }

@@ -173,7 +173,9 @@ static void MapearConsultas(RouteGroupBuilder g, bool comGetDocumento)
             var f = await av.Avaliar(c, renovar == true && http.Items["origem"] as string == "api", ct);
             return f is null
                 ? await Registrar(http, banco, "car", c, Results.NotFound(new { erro = "Imóvel não encontrado na base pública do CAR." }), 404)
-                : await Registrar(http, banco, "car", c, Results.Json(f, Json.Opcoes), 200);
+                : await Registrar(http, banco, "car", c,
+                    // o nome do embargado só sai na API com chave
+                    Results.Json(http.Items["origem"] as string == "api" ? f : f.SemNomeDoEmbargado(), Json.Opcoes), 200);
         }
         catch (Exception e) when (FonteForaException.Indisponivel(e, ct))
         {

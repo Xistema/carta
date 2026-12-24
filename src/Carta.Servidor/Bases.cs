@@ -17,10 +17,15 @@ public static class Bases
 
     public sealed record Carga(int Registros, DateOnly? Versao, DateTimeOffset CarregadoEm);
 
-    /// <summary>Carga vigente da base, ou null se nunca carregada, vazia ou vencida.</summary>
+    /// <summary>Carga vigente da base, ou null se nunca carregada, vazia ou vencida. A tabela também é conferida: num banco restaurado
+    /// sem ela, o registro da carga sozinho daria por vigente uma base vazia.</summary>
     public static async Task<Carga?> Vigente(NpgsqlDataSource banco, string base_, CancellationToken ct)
     {
-        await using var cmd = banco.CreateCommand("select registros, versao, carregado_em from carta.carga where base = $1");
+        // o nome da tabela vem só de constantes do código (ibama, cnfp)
+        await using var cmd = banco.CreateCommand($"""
+            select registros, versao, carregado_em from carta.carga
+             where base = $1 and exists (select 1 from carta.{base_}_base where geom is not null)
+            """);
         cmd.Parameters.AddWithValue(base_);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) return null;
@@ -37,7 +42,10 @@ public static class Bases
 
     /// <summary>Parte mínima da carga com contorno de área positiva: só esses registros cruzam com um imóvel. Conferido em 24/12/2026:
     /// o IBAMA publica 85% dos embargos com contorno, e o CNFP, 100%.</summary>
-    static readonly Dictionary<string, double> MinimoComContorno = new() { ["ibama"] = 0.80, ["cnfp"] = 0.98 };
+    static readonly Dictionary<string, double> MinimoComContorno = new() { ["ibama"] = 0.80, ["cnfp"] = 1 };
+
+    /// <summary>Quanto a parte com contorno pode cair de uma carga para a outra. Só vale contra uma base de verdade (mil registros ou mais).</summary>
+    const double QuedaMaxima = 0.01;
 
     const string IbamaServico = "https://pamgia.ibama.gov.br/server/rest/services/01_Publicacoes_Bases/adm_embargos_ibama_a/FeatureServer/0/query";
     const string CnfpServico = "https://mapas.florestal.gov.br/server/rest/services/Hosted/Cadastro_Nacional_de_Florestas_P%C3%BAblicas_Atualiza%C3%A7%C3%A3o_2024_Retificado/FeatureServer/0/query";
@@ -66,17 +74,22 @@ public static class Bases
             """, "delete from carta.cnfp_base", null, ct);
 
     /// <summary>Baixa a camada inteira em páginas (ordenada pela chave) e troca o conteúdo da tabela numa transação. Aborta e mantém
-    /// a carga anterior se a fonte anunciar zero registro ou se vierem menos de 98% do total anunciado em registros distintos,
-    /// ou menos contornos que <see cref="MinimoComContorno"/>.</summary>
+    /// a carga anterior se a fonte anunciar zero registro ou se vierem menos registros distintos que o total anunciado
+    /// (contado antes e depois: vale o menor, porque a fonte pode mudar durante a carga), menos contornos que <see cref="MinimoComContorno"/>
+    /// ou uma queda de contornos maior que <see cref="QuedaMaxima"/>.</summary>
     static async Task<(int, DateOnly?)> Carregar(NpgsqlDataSource banco, HttpClient http, string nome, string servico, string where,
         string campos, string ordem, int pagina, string inserir, string apagar, string? sqlVersao, CancellationToken ct)
     {
-        var total = (await Consultar(http, servico, new() { ["where"] = where, ["returnCountOnly"] = "true", ["f"] = "json" }, ct))["count"]!
-            .GetValue<int>();
+        async Task<int> Total() =>
+            (await Consultar(http, servico, new() { ["where"] = where, ["returnCountOnly"] = "true", ["f"] = "json" }, ct))["count"]!.GetValue<int>();
+        var total = await Total();
         // fonte em manutenção responde 200 com zero: gravar isso faria a ficha dizer "passa" sem base nenhuma
         if (total <= 0) throw new InvalidOperationException($"{nome}: a fonte anunciou {total} registros; carga abortada, base anterior mantida.");
         await using var con = await banco.OpenConnectionAsync(ct);
         await using var tx = await con.BeginTransactionAsync(ct);
+        double? antes = null;
+        await using (var cmd = new NpgsqlCommand($"select case when count(*) >= 1000 then count(geom)::float8 / count(*) end from carta.{nome}_base", con, tx))
+            antes = await cmd.ExecuteScalarAsync(ct) as double?;
         await using (var del = new NpgsqlCommand(apagar, con, tx)) await del.ExecuteNonQueryAsync(ct);
         var gravados = 0; // conta o que entrou na tabela: página repetida pela fonte não pode completar o total no lugar da que faltou
         var semNovidade = 0;
@@ -102,11 +115,12 @@ public static class Bases
                 throw new InvalidOperationException($"{nome}: a fonte repete páginas ({gravados} de {total}); carga abortada, base anterior mantida.");
             offset += feicoes.Count; // a fonte pode devolver menos que a página pedida: só para na página vazia
         }
-        if (gravados < total * 0.98)
+        total = Math.Min(total, await Total());
+        if (total <= 0 || gravados < total)
             throw new InvalidOperationException($"{nome}: vieram {gravados} registros distintos de {total}; carga abortada, base anterior mantida.");
         // registro sem contorno não cruza com nada: uma carga cheia deles faria a ficha dizer "passa"
         await using (var util = new NpgsqlCommand($"select count(geom) from carta.{nome}_base", con, tx))
-            if (await util.ExecuteScalarAsync(ct) is not long n || n < gravados * MinimoComContorno[nome])
+            if (await util.ExecuteScalarAsync(ct) is not long n || n < gravados * Math.Max(MinimoComContorno[nome], (antes ?? 0) - QuedaMaxima))
                 throw new InvalidOperationException($"{nome}: poucos dos {gravados} registros vieram com contorno; carga abortada, base anterior mantida.");
         DateOnly? versao = null;
         if (sqlVersao is not null)

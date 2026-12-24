@@ -146,6 +146,9 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         if (segundoCar > 0)
             return Fazer("conferir", $"O CAR aponta {segundoCar:0.####} ha de sobreposição com área embargada, mas nenhum embargo com contorno "
                 + $"na base do IBAMA cruza o imóvel.{semArea}{aviso}");
+        if (!TemNumero(p, "sobreposicao_area_embargada"))
+            return Fazer("conferir", $"Nenhum embargo com contorno na base do IBAMA cruza o imóvel, mas o SICAR não informou a sobreposição com área embargada.{semArea}{aviso}")
+                with { NaoFeita = true };
         return Fazer(cruz.SemArea > 0 ? "conferir" : "passa",
             (aviso == "" ? "Nenhum embargo do IBAMA cruza o imóvel." : "Nenhum embargo do IBAMA com contorno publicado cruza o imóvel.") + semArea + aviso);
     }
@@ -297,6 +300,10 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
     async Task<Checagem> ChecarSobreposicao(string cod, JsonObject p, JsonNode? geom, byte[] contorno, decimal? areaImovel, string campo,
         string codigo, string titulo, string? camada, string? campos, string seHouver, string data, CancellationToken ct)
     {
+        // o SICAR publica zero quando não há sobreposição: campo ausente ou ilegível não é zero
+        if (!TemNumero(p, campo))
+            return new(codigo, titulo, "conferir", $"O SICAR não informou a sobreposição com {titulo.ToLowerInvariant()}: a conferir.",
+                FonteCar.Nome, FonteCar.Link, data) { NaoFeita = true };
         var ha = Numero(p, campo);
         if (ha <= 0)
             return new(codigo, titulo, "passa", $"Sem sobreposição com {titulo.ToLowerInvariant()}.", FonteCar.Nome, FonteCar.Link, data);
@@ -515,5 +522,6 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
     static string? Texto(JsonObject o, string k) => o[k] is JsonValue v && v.ToString() is { Length: > 0 } s ? s : null;
     static decimal Arredondar(decimal ha) => Math.Round(ha, 4);
     static readonly System.Globalization.CultureInfo Br = new("pt-BR");
+    static bool TemNumero(JsonObject o, string k) => o[k] is JsonValue v && v.TryGetValue<double>(out _);
     static decimal Numero(JsonObject o, string k) => o[k] is JsonValue v && v.TryGetValue<double>(out var d) ? Math.Round((decimal)d, 4) : 0;
 }

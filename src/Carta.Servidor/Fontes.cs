@@ -116,8 +116,8 @@ public sealed class FonteInpe(HttpClient http)
         resp.EnsureSuccessStatusCode();
         var corpo = await resp.Content.ReadAsStringAsync(ct);
         var (no, feicoes) = Resposta.Ler(corpo, $"INPE ({camada})", true);
-        var casadas = no["numberMatched"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : feicoes.Count;
-        return (feicoes, casadas > feicoes.Count);
+        // o GeoServer pode responder "unknown" ou omitir o total: aí a lista cheia conta como cortada
+        return (feicoes, no["numberMatched"] is JsonValue v && v.TryGetValue<int>(out var n) ? n > feicoes.Count : feicoes.Count >= Limite);
     }
 }
 

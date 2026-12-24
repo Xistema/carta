@@ -36,7 +36,7 @@ Chave no cabeçalho `X-Api-Key` (guardada só como hash SHA-256 em `carta.chave`
 |---|---|
 | `GET /v1/car/{cod}?renovar=true` | ficha JSON (cache de 24 h; `renovar` força nova consulta; ficha com fonte fora do ar vale só 5 minutos) |
 | `GET /v1/car/{cod}/mapa?em={consultadoEm}` | GeoJSON do imóvel e dos embargos (`em` é opcional: com ele, `409` se a ficha guardada já é outra) |
-| `GET /v1/car/{cod}/laudo.pdf` | laudo em PDF |
+| `GET /v1/car/{cod}/laudo.pdf?em={consultadoEm}` | laudo em PDF (`em` é opcional: com ele, `409` se a ficha guardada já é outra; sem ele, vencida a ficha, o laudo sai de uma nova consulta) |
 | `POST /v1/documento` (corpo `{"documento":"..."}`; o `GET /v1/documento/{cpfCnpj}` segue por compatibilidade) | embargos do IBAMA e Cadastro de Empregadores do MTE em nome do documento (CPF mascarado na resposta) |
 | `GET /saude` | situação do serviço |
 

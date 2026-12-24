@@ -41,12 +41,13 @@ public class DefeitosTests(Site site) : IAsyncLifetime
 
     async Task Limpar()
     {
-        await Executar("truncate carta.ibama_base");
+        await Executar("truncate carta.ibama_base; " + Site.EmbargoLonge);
         await Executar($"delete from carta.ficha where cod_imovel in ('{A}', '{B}')");
         await Executar($"delete from carta.imovel where cod_imovel in ('{A}', '{B}')");
     }
 
-    string bioma = "\"1\"", embargadaCar = "0";
+    string bioma = "\"1\"", embargadaCar = "0", outrasCar = SemOutras;
+    const string SemOutras = ""","sobreposicao_area_indigena":0,"sobreposicao_unidade_conservacao":0,"sobreposicao_quilombo":0,"sobreposicao_terras_da_uniao":0""";
 
     HttpResponseMessage Responder(HttpRequestMessage r, CancellationToken ct)
     {
@@ -56,7 +57,7 @@ public class DefeitosTests(Site site) : IAsyncLifetime
             var cod = imoveis.Keys.Single(url.Contains);
             return Json($$$"""
                 {"features":[{"type":"Feature","geometry":{{{imoveis[cod] ?? "null"}}},"properties":{"cod_imovel":"{{{cod}}}","uf":"MT",
-                 "municipio":"Teste","bioma":{{{bioma}}},"modulos_rurais":1,"status_imovel":"AT","sobreposicao_area_embargada":{{{embargadaCar}}}}}]}
+                 "municipio":"Teste","bioma":{{{bioma}}},"modulos_rurais":1,"status_imovel":"AT","sobreposicao_area_embargada":{{{embargadaCar}}}{{{outrasCar}}}}}]}
                 """);
         }
         if (r.RequestUri.Host == "terrabrasilis.dpi.inpe.br") Interlocked.Exchange(ref aoChamarInpe, null)?.Invoke();
@@ -540,6 +541,79 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         Assert.NotNull(await Avaliador().Mapa(A, default));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData(""","sobreposicao_area_indigena":null,"sobreposicao_unidade_conservacao":"x","sobreposicao_quilombo":0""")]
+    public async Task Sobreposicao_que_o_sicar_nao_informou_pede_conferencia(string campos)
+    {
+        outrasCar = campos;
+        var f = (await Avaliador().Avaliar(A, true, default))!;
+        Assert.Equal("conferir", f.Resultado);
+        foreach (var codigo in new[] { "terra_indigena", "unidade_conservacao", "terras_uniao" })
+            Assert.Equal("conferir", f.Checagens.Single(c => c.Codigo == codigo).Resultado);
+        Assert.Equal(campos == "" ? "conferir" : "passa", f.Checagens.Single(c => c.Codigo == "quilombo").Resultado);
+        Assert.Contains("Terra Indígena", f.NaoVerificados);
+    }
+
+    [Fact]
+    public async Task Area_embargada_que_o_sicar_nao_informou_pede_conferencia()
+    {
+        embargadaCar = "null";
+        var f = (await Avaliador().Avaliar(A, true, default))!;
+        Assert.Equal("conferir", f.Checagens.Single(c => c.Codigo == "embargo_ibama").Resultado);
+        Assert.Contains("Área embargada pelo IBAMA", f.NaoVerificados);
+    }
+
+    [Theory]
+    [InlineData(""","numberMatched":"unknown" """, "conferir")]
+    [InlineData("", "conferir")]
+    [InlineData(""","numberMatched":2000""", "passa")]
+    public async Task Lista_cheia_do_inpe_sem_o_total_conta_como_cortada(string total, string esperado)
+    {
+        // as 2.000 feições são do imóvel vizinho: nenhuma cruza
+        var feicoes = string.Join(",", Enumerable.Repeat($$$"""{"type":"Feature","geometry":{{{QuadraB}}},"properties":{}}""", FonteInpe.Limite));
+        site.Rede = (r, ct) => r.RequestUri!.Host == "terrabrasilis.dpi.inpe.br" ? Json($$"""{"features":[{{feicoes}}]{{total}}}""") : Responder(r, ct);
+        var f = (await Avaliador().Avaliar(A, true, default))!;
+        Assert.Equal(esperado, f.Checagens.Single(c => c.Codigo == "prodes").Resultado);
+    }
+
+    [Fact]
+    public async Task Carga_registrada_sem_a_tabela_nao_vale_como_vigente()
+    {
+        Assert.NotNull(await Bases.Vigente(site.Banco, "ibama", default));
+        await Executar("truncate carta.ibama_base"); // banco restaurado sem a base nacional
+        Assert.Null(await Bases.Vigente(site.Banco, "ibama", default));
+    }
+
+    [Fact]
+    public async Task Carga_que_perde_contornos_em_relacao_a_anterior_e_recusada()
+    {
+        // 95% da base de antes tem contorno; a nova vem com 90%, acima do mínimo, mas em queda
+        await Executar("""
+            insert into carta.ibama_base (objectid, tad, atributos, geom)
+            select 1000 + i, 'T276-' || i, '{}', case when i > 50 then st_multi(st_makeenvelope(-20, 0, -19.99, 0.01, 4326)) end from generate_series(1, 1000) i
+            """);
+        using var http = new HttpClient(new UmaPagina(Dez(9)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Bases.CarregarIbama(site.Banco, http, default));
+        Assert.Equal(1001L, await Contar("select count(*) from carta.ibama_base"));
+    }
+
+    [Fact]
+    public async Task Carga_em_que_falta_um_registro_e_recusada()
+    {
+        // 100 anunciados, 99 entregues: a página vazia veio cedo demais
+        var feicoes = string.Join(",", Enumerable.Range(0, 99).Select(i =>
+            $$$"""{"type":"Feature","geometry":{{{QuadraB}}},"properties":{"objectid":{{{100 + i}}},"num_tad":"T276-{{{i}}}"}}"""));
+        using var http = new HttpClient(new UmaPagina(feicoes, 100));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Bases.CarregarIbama(site.Banco, http, default));
+        Assert.Equal(0L, await Contar("select count(*) from carta.ibama_base where objectid >= 100"));
+    }
+
+    /// <summary>10 registros; os sem contorno alternam entre nulo e contorno sem área.</summary>
+    static string Dez(int comContorno) => string.Join(",", Enumerable.Range(0, 10).Select(i => $$$"""
+        {"type":"Feature","geometry":{{{(i < comContorno ? QuadraB : i % 2 == 0 ? "null" : Linha)}}},"properties":{"objectid":{{{100 + i}}},"fid":{{{100 + i}}},"num_tad":"T276-{{{i}}}","tipo":"TIPO B"}}
+        """));
+
     [Fact]
     public async Task Embargos_sem_contorno_sao_avisados_na_ficha()
     {
@@ -560,11 +634,7 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         await Embargo(1, "T276-1", QuadraA);
         try
         {
-            // 10 registros; os sem contorno alternam entre nulo e contorno sem área
-            var feicoes = string.Join(",", Enumerable.Range(0, 10).Select(i => $$$"""
-                {"type":"Feature","geometry":{{{(i < comContorno ? QuadraB : i % 2 == 0 ? "null" : Linha)}}},"properties":{"objectid":{{{100 + i}}},"fid":{{{100 + i}}},"num_tad":"T276-{{{i}}}","tipo":"TIPO B"}}
-                """));
-            using var http = new HttpClient(new UmaPagina(feicoes));
+            using var http = new HttpClient(new UmaPagina(Dez(comContorno)));
             Task<(int, DateOnly?)> Carregar() => nome == "ibama" ? Bases.CarregarIbama(site.Banco, http, default) : Bases.CarregarCnfp(site.Banco, http, default);
             if (troca) Assert.Equal(10, (await Carregar()).Item1);
             else await Assert.ThrowsAsync<InvalidOperationException>(Carregar);
@@ -573,12 +643,12 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         finally { await Executar("delete from carta.cnfp_base where fid between 100 and 109; delete from carta.carga where base = 'cnfp'"); }
     }
 
-    sealed class UmaPagina(string feicoes) : HttpMessageHandler
+    sealed class UmaPagina(string feicoes, int total = 10) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct)
         {
             var pedido = await r.Content!.ReadAsStringAsync(ct);
-            return Json(pedido.Contains("returnCountOnly=true") ? """{"count":10}"""
+            return Json(pedido.Contains("returnCountOnly=true") ? $$"""{"count":{{total}}}"""
                 : pedido.Contains("resultOffset=0&") ? $$"""{"features":[{{feicoes}}]}""" : """{"features":[]}""");
         }
     }

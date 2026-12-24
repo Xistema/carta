@@ -45,12 +45,17 @@ public sealed class Site : WebApplicationFactory<Program>, IAsyncLifetime
             s.ConfigureHttpClientDefaults(h => h.ConfigurePrimaryHttpMessageHandler(() => new RedeSimulada(this))));
     }
 
+    /// <summary>Um embargo no meio do Atlântico: base sem nenhum contorno não vale como vigente.</summary>
+    public const string EmbargoLonge = """
+        insert into carta.ibama_base (objectid, tad, atributos, geom) values (-1, 'LONGE', '{"num_tad":"LONGE"}', st_multi(st_makeenvelope(-20, 0, -19.99, 0.01, 4326)));
+        """;
+
     public async Task InitializeAsync()
     {
         var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "base.sql"));
         await using (var cmd = Banco.CreateCommand(sql)) await cmd.ExecuteNonQueryAsync();
         await using var limpa = Banco.CreateCommand(
-            "truncate carta.consulta, carta.chave restart identity cascade; truncate carta.ibama_base, carta.mte_empregador; "
+            "truncate carta.consulta, carta.chave restart identity cascade; truncate carta.ibama_base, carta.mte_empregador; " + EmbargoLonge
             + "insert into carta.carga (base, registros) values ('ibama', 1) on conflict (base) do update set registros = 1, carregado_em = now()");
         await limpa.ExecuteNonQueryAsync();
     }

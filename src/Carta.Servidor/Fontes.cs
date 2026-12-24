@@ -81,7 +81,9 @@ public sealed class FonteIbama(HttpClient http)
         using var resp = await http.PostAsync(Caminho, new FormUrlEncodedContent(p), ct);
         resp.EnsureSuccessStatusCode();
         var corpo = await resp.Content.ReadAsStringAsync(ct);
-        var feicoes = Resposta.Ler(corpo, "IBAMA").Feicoes;
+        var (no, feicoes) = Resposta.Ler(corpo, "IBAMA", geometria);
+        // lista cortada: um embargo que ficou de fora viraria "nenhum embargo"
+        if (Resposta.Cortada(no)) throw new FonteForaException("IBAMA: a lista de embargos veio cortada");
         foreach (var f in feicoes) ConverterDatas(f!["properties"]!.AsObject());
         return feicoes;
     }
@@ -113,7 +115,7 @@ public sealed class FonteInpe(HttpClient http)
         using var resp = await http.GetAsync(url, ct);
         resp.EnsureSuccessStatusCode();
         var corpo = await resp.Content.ReadAsStringAsync(ct);
-        var (no, feicoes) = Resposta.Ler(corpo, $"INPE ({camada})");
+        var (no, feicoes) = Resposta.Ler(corpo, $"INPE ({camada})", true);
         var casadas = no["numberMatched"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : feicoes.Count;
         return (feicoes, casadas > feicoes.Count);
     }
@@ -156,10 +158,8 @@ public sealed class FonteCnfp(HttpClient http)
         }), ct);
         resp.EnsureSuccessStatusCode();
         var corpo = await resp.Content.ReadAsStringAsync(ct);
-        var (no, feicoes) = Resposta.Ler(corpo, "SFB (CNFP)");
-        var truncado = no["exceededTransferLimit"] is JsonValue v && v.TryGetValue<bool>(out var b) && b
-                       || no["properties"]?["exceededTransferLimit"] is JsonValue v2 && v2.TryGetValue<bool>(out var b2) && b2;
-        return (feicoes, truncado);
+        var (no, feicoes) = Resposta.Ler(corpo, "SFB (CNFP)", true);
+        return (feicoes, Resposta.Cortada(no));
     }
 }
 
@@ -167,16 +167,31 @@ public sealed class FonteCnfp(HttpClient http)
 /// e só a checagem dela fica sem dado.</summary>
 static class Resposta
 {
-    public static (JsonObject No, JsonArray Feicoes) Ler(string corpo, string fonte)
+    /// <param name="comContorno">Consulta espacial: feição sem contorno não tem como ser cruzada, e descartá-la viraria "passa".</param>
+    public static (JsonObject No, JsonArray Feicoes) Ler(string corpo, string fonte, bool comContorno = false)
     {
         JsonNode? no;
         try { no = JsonNode.Parse(corpo); }
         catch (JsonException) { throw new FonteForaException($"{fonte}: a resposta não é um JSON completo"); }
         if (no is JsonObject o && o["error"] is { } erro)
             throw new FonteForaException($"{fonte}: {(erro is JsonObject e ? e["message"] : erro)}");
-        return no is JsonObject { } r && r["features"] is JsonArray feicoes
-            ? (r, feicoes) : throw new FonteForaException($"{fonte}: resposta sem a lista de feições");
+        if (no is not JsonObject r || r["features"] is not JsonArray feicoes)
+            throw new FonteForaException($"{fonte}: resposta sem a lista de feições");
+        foreach (var f in feicoes)
+        {
+            if (f is not JsonObject feicao || feicao["properties"] is not JsonObject)
+                throw new FonteForaException($"{fonte}: feição sem os atributos");
+            if (comContorno && !(feicao["geometry"] is JsonObject g && (g["coordinates"] ?? g["geometries"]) is JsonArray { Count: > 0 }))
+                throw new FonteForaException($"{fonte}: feição sem contorno");
+        }
+        return (r, feicoes);
     }
+
+    /// <summary>O ArcGIS avisa que cortou a lista no limite do serviço, na raiz ou em properties.</summary>
+    public static bool Cortada(JsonObject no) =>
+        Sim(no["exceededTransferLimit"]) || no["properties"] is JsonObject p && Sim(p["exceededTransferLimit"]);
+
+    static bool Sim(JsonNode? n) => n is JsonValue v && v.TryGetValue<bool>(out var b) && b;
 }
 
 public sealed class FonteForaException(string msg) : Exception(msg)

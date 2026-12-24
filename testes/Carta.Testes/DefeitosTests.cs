@@ -268,6 +268,83 @@ public class DefeitosTests(Site site) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Consulta_simultanea_com_outro_contorno_nao_esconde_o_embargo()
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        var correu = false;
+        aoChamarInpe = () =>
+        {
+            imoveis[A] = QuadraB; // o cadastro mudou de lugar: o embargo não cruza o contorno novo
+            Task.Run(() => Avaliador().Avaliar(A, true, default)).GetAwaiter().GetResult();
+            imoveis[A] = QuadraA;
+            correu = true;
+        };
+        var ficha = await Avaliador().Avaliar(A, true, default);
+        Assert.True(correu);
+        Assert.Equal("impede", ficha!.Checagens.Single(c => c.Codigo == "embargo_ibama").Resultado);
+        Assert.Equal(["TAD T276-1"], Tads(await Avaliador().Mapa(A, default)));
+    }
+
+    const string Vizinho = """{"type":"Polygon","coordinates":[[[-56.99,-10],[-56.98,-10],[-56.98,-9.99],[-56.99,-9.99],[-56.99,-10]]]}""";
+
+    [Theory]
+    [InlineData("""{"exceededTransferLimit":true,"features":[#]}""", Vizinho)]
+    [InlineData("""{"properties":{"exceededTransferLimit":true},"features":[#]}""", Vizinho)]
+    [InlineData("""{"features":[#]}""", "null")]
+    [InlineData("""{"features":[#]}""", """{"type":"Polygon","coordinates":[]}""")]
+    public async Task Ibama_com_lista_cortada_ou_embargo_sem_contorno_nao_vira_passa(string corpo, string contorno)
+    {
+        // base local vencida: a consulta vai ao serviço do IBAMA
+        await Executar("update carta.carga set carregado_em = now() - interval '60 days' where base = 'ibama'");
+        var resposta = corpo.Replace("#", $$$"""{"type":"Feature","geometry":{{{contorno}}},"properties":{"num_tad":"T276-1"}}""");
+        site.Rede = (r, ct) => r.RequestUri!.Host.Contains("ibama") ? Json(resposta) : Responder(r, ct);
+        var f = await Avaliador().Avaliar(A, true, default);
+        var c = f!.Checagens.Single(c => c.Codigo == "embargo_ibama");
+        Assert.Equal("conferir", c.Resultado);
+        Assert.True(c.FonteFora);
+        Assert.Equal("conferir", f.Resultado);
+    }
+
+    [Theory]
+    [InlineData("""{"features":[{"type":"Feature","geometry":null,"properties":null}]}""")]
+    [InlineData("""{"features":[{"type":"Feature","geometry":null,"properties":{"uuid":"x","gid":"x","fid":1,"tipo":"TIPO B"}}]}""")]
+    [InlineData("""{"features":[null]}""")]
+    public async Task Feicao_malformada_conta_como_fonte_fora(string corpo)
+    {
+        site.Rede = (r, ct) => r.RequestUri!.Host == "consulta.car.gov.br" ? Responder(r, ct) : Json(corpo);
+        var f = await Avaliador().Avaliar(A, true, default);
+        foreach (var codigo in new[] { "prodes", "deter", "florestas_publicas" })
+            Assert.True(f!.Checagens.Single(c => c.Codigo == codigo).FonteFora, codigo);
+        Assert.Equal("conferir", f!.Resultado);
+    }
+
+    [Fact]
+    public async Task Carga_com_pagina_repetida_sem_fim_aborta_e_mantem_a_base()
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        using var http = new HttpClient(new Fixo("""{"count":100,"features":[{"type":"Feature","geometry":null,"properties":{"objectid":7,"num_tad":"T276-7"}}]}"""));
+        using var limite = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Bases.CarregarIbama(site.Banco, http, limite.Token));
+        Assert.Equal(1L, await Contar("select count(*) from carta.ibama_base where objectid = 1"));
+        Assert.Equal(0L, await Contar("select count(*) from carta.ibama_base where objectid = 7"));
+    }
+
+    [Fact]
+    public async Task Mapa_pedido_com_a_data_da_ficha_nao_vem_de_outra_avaliacao()
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        using var c = Cliente();
+        async Task<string> Em() => Uri.EscapeDataString(JsonNode.Parse(await c.GetStringAsync($"/p/car/{A}"))!["consultadoEm"]!.ToString());
+        var primeira = await Em();
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync($"/p/car/{A}/mapa?em={primeira}")).StatusCode);
+        Assert.Equal(primeira, await Em()); // do cache, a data é a mesma
+        await Avaliador().Avaliar(A, true, default);
+        Assert.Equal(HttpStatusCode.Conflict, (await c.GetAsync($"/p/car/{A}/mapa?em={primeira}")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync($"/p/car/{A}/mapa?em={await Em()}")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync($"/p/car/{A}/mapa")).StatusCode);
+    }
+
+    [Fact]
     public async Task Mapa_so_mostra_o_embargo_que_esta_na_ficha()
     {
         await Embargo(1, "T276-1", QuadraA);
@@ -291,7 +368,7 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         // quadrados de ~1 m2 (0,0001 ha), que a ficha não lista
         static JsonNode Migalha(double x) => JsonNode.Parse(string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $$"""{"type":"Polygon","coordinates":[[[{{x}},-9.995],[{{x + 0.000009}},-9.995],[{{x + 0.000009}},-9.994991],[{{x}},-9.994991],[{{x}},-9.995]]]}"""))!;
-        var (areas, total) = await Avaliador().AreasEmbargos(A, [
+        var (areas, total) = await Avaliador().AreasEmbargos(await site.Contorno(A), [
             ("T276-1", [JsonNode.Parse(Quadra(-57, -56.995))!]),
             ("T276-2", [Migalha(-56.993)]),
             ("T276-3", [Migalha(-56.992)])], default);

@@ -15,7 +15,7 @@ async function json(url, corpo) {
   const r = await fetch(url, corpo === undefined ? undefined
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
   const resp = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(resp.erro || `Erro ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(resp.erro || `Erro ${r.status}`), { status: r.status });
   return resp;
 }
 
@@ -69,6 +69,22 @@ function desenharMapa(gj) {
   mapa.fitBounds(L.geoJSON({ type: "FeatureCollection", features: imovel.length ? imovel : feicoes }).getBounds(), { padding: [20, 20] });
 }
 
+// o mapa tem de ser da ficha que está na tela: se ela foi renovada no meio (409), busca a nova uma vez
+async function mapaDaFicha(c, ficha, d) {
+  const pedir = f => json(`/p/car/${c}/mapa?em=${encodeURIComponent(f.consultadoEm)}`);
+  try {
+    return await pedir(ficha).catch(async e => {
+      if (e.status !== 409) throw e;
+      const nova = await json(`/p/car/${c}`);
+      desenharFicha(nova, d);
+      return pedir(nova);
+    });
+  } catch {
+    document.getElementById("erro").textContent = "Mapa indisponível para este imóvel.";
+    return null;
+  }
+}
+
 async function consultar(cod, doc) {
   const b = document.getElementById("b"), erro = document.getElementById("erro");
   b.disabled = true; erro.textContent = "";
@@ -80,7 +96,7 @@ async function consultar(cod, doc) {
       doc.trim() ? json("/p/documento", { documento: doc.trim() }) : Promise.resolve(null)]);
     desenharFicha(ficha, d);
     // sem mapa (imóvel sem geometria na fonte), a ficha continua na tela
-    desenharMapa(await json(`/p/car/${c}/mapa`).catch(() => { erro.textContent = "Mapa indisponível para este imóvel."; return null; }));
+    desenharMapa(await mapaDaFicha(c, ficha, d));
     history.replaceState(null, "", `?car=${c}`);  // CPF/CNPJ nunca vai para a URL (histórico, CDN)
   } catch (e) {
     erro.textContent = e.message;

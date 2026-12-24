@@ -185,10 +185,13 @@ static void MapearConsultas(RouteGroupBuilder g, bool comGetDocumento)
         }
     });
 
-    g.MapGet("/car/{cod}/mapa", async (string cod, Avaliador av, CancellationToken ct) =>
-        CodigoCar.Normalizar(cod) is { } c && await av.Mapa(c, ct) is { } gj
-            ? Results.Text(gj, "application/geo+json")
-            : Results.NotFound(new { erro = "Consulte o imóvel antes de pedir o mapa." }));
+    g.MapGet("/car/{cod}/mapa", async (string cod, string? em, Avaliador av, CancellationToken ct) =>
+    {
+        var (gj, outraFicha) = CodigoCar.Normalizar(cod) is { } c ? await av.MapaDaFicha(c, em, ct) : (null, false);
+        return outraFicha ? Results.Conflict(new { erro = "A ficha deste imóvel foi renovada. Consulte de novo." })
+            : gj is not null ? Results.Text(gj, "application/geo+json")
+            : Results.NotFound(new { erro = "Consulte o imóvel antes de pedir o mapa." });
+    });
 
     g.MapGet("/car/{cod}/laudo.pdf", async (string cod, HttpContext http, Avaliador av, NpgsqlDataSource banco, CancellationToken ct) =>
     {

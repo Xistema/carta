@@ -26,11 +26,12 @@ public class AreaUniaoTests(Site site)
             on conflict (chave) do update set geom = excluded.geom
             """);
         var av = site.Services.GetRequiredService<Avaliador>();
+        var contorno = await site.Contorno(Cod);
 
-        var a = await av.AreaUniao("prodes", "chave", Cod, ["TESTE-UNIAO-A"], default);
-        var b = await av.AreaUniao("prodes", "chave", Cod, ["TESTE-UNIAO-B"], default);
-        var uniao = await av.AreaUniao("prodes", "chave", Cod, ["TESTE-UNIAO-A", "TESTE-UNIAO-B"], default);
-        var imovel = await av.AreaUniao("prodes", "chave", Cod, ["TESTE-UNIAO-A", "TESTE-UNIAO-B", "inexistente"], default);
+        var a = await av.AreaUniao("prodes", "chave", contorno, ["TESTE-UNIAO-A"], default);
+        var b = await av.AreaUniao("prodes", "chave", contorno, ["TESTE-UNIAO-B"], default);
+        var uniao = await av.AreaUniao("prodes", "chave", contorno, ["TESTE-UNIAO-A", "TESTE-UNIAO-B"], default);
+        var imovel = await av.AreaUniao("prodes", "chave", contorno, ["TESTE-UNIAO-A", "TESTE-UNIAO-B", "inexistente"], default);
 
         Assert.True(a > 0 && b > 0);
         Assert.True(uniao < a + b, $"união {uniao} deveria ser menor que a soma {a + b}");
@@ -40,7 +41,7 @@ public class AreaUniaoTests(Site site)
             "select round((st_area(geom::geography) / 10000)::numeric, 4) from carta.imovel where cod_imovel = $1");
         cmd.Parameters.AddWithValue(Cod);
         Assert.Equal((decimal)(await cmd.ExecuteScalarAsync())!, uniao);
-        Assert.Equal(0m, await av.AreaUniao("prodes", "chave", Cod, [], default));
+        Assert.Equal(0m, await av.AreaUniao("prodes", "chave", contorno, [], default));
     }
 
     [Fact]
@@ -54,9 +55,10 @@ public class AreaUniaoTests(Site site)
         static JsonNode Faixa(double x0, double x1) => JsonNode.Parse(
             $$"""{"type":"Polygon","coordinates":[[[{{x0}},-10],[{{x1}},-10],[{{x1}},-9.99],[{{x0}},-9.99],[{{x0}},-10]]]}""")!;
         var av = site.Services.GetRequiredService<Avaliador>();
+        var contorno = await site.Contorno(Cod);
 
         // um TAD em duas feições (sobrepostas em 0,002 grau) que juntas cobrem o imóvel inteiro, e outro TAD por cima da primeira
-        var (areas, total) = await av.AreasEmbargos(Cod, [
+        var (areas, total) = await av.AreasEmbargos(contorno, [
             ("TESTE-UNIAO-MULTI", [Faixa(-55, -54.994), Faixa(-54.996, -54.99)]),
             ("TESTE-UNIAO-PARTE", [Faixa(-55, -54.994)]),
             ("TESTE-UNIAO-VAZIO", [])], default);
@@ -68,7 +70,7 @@ public class AreaUniaoTests(Site site)
         Assert.InRange(areas["TESTE-UNIAO-PARTE"], imovel * 0.59m, imovel * 0.61m);
         Assert.False(areas.ContainsKey("TESTE-UNIAO-VAZIO"));
         Assert.Equal(imovel, total); // sem contar duas vezes a área comum aos dois
-        Assert.Equal(0m, (await av.AreasEmbargos(Cod, [], default)).Total);
+        Assert.Equal(0m, (await av.AreasEmbargos(contorno, [], default)).Total);
     }
 
     async Task Executar(string sql, string? cod = null)

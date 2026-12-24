@@ -76,6 +76,7 @@ public static class Bases
         await using var tx = await con.BeginTransactionAsync(ct);
         await using (var del = new NpgsqlCommand(apagar, con, tx)) await del.ExecuteNonQueryAsync(ct);
         var gravados = 0; // conta o que entrou na tabela: página repetida pela fonte não pode completar o total no lugar da que faltou
+        var semNovidade = 0;
         for (var offset = 0; ; )
         {
             var no = await Consultar(http, servico, new()
@@ -89,8 +90,13 @@ public static class Bases
             await using (var ins = new NpgsqlCommand(inserir, con, tx) { CommandTimeout = 300 })
             {
                 ins.Parameters.AddWithValue(no.ToJsonString());
-                gravados += await ins.ExecuteNonQueryAsync(ct);
+                var novos = await ins.ExecuteNonQueryAsync(ct);
+                gravados += novos;
+                semNovidade = novos == 0 ? semNovidade + 1 : 0;
             }
+            // fonte que ignora o deslocamento repete a mesma página para sempre, e a página vazia nunca chega
+            if (semNovidade >= 3)
+                throw new InvalidOperationException($"{nome}: a fonte repete páginas ({gravados} de {total}); carga abortada, base anterior mantida.");
             offset += feicoes.Count; // a fonte pode devolver menos que a página pedida: só para na página vazia
         }
         if (gravados < total * 0.98)
@@ -135,16 +141,15 @@ public static class Bases
 
     // ---------- consulta ----------
 
-    /// <summary>Feições (GeoJSON) da base local cuja geometria cruza o imóvel guardado.</summary>
-    public static async Task<JsonArray> QueCruzamImovel(NpgsqlDataSource banco, string tabela, string cod, CancellationToken ct)
+    /// <summary>Feições (GeoJSON) da base local cuja geometria cruza o contorno (EWKB) do imóvel.</summary>
+    public static async Task<JsonArray> QueCruzamImovel(NpgsqlDataSource banco, string tabela, byte[] contorno, CancellationToken ct)
     {
         // o nome da tabela vem só de constantes do código (ibama_base, cnfp_base)
         await using var cmd = banco.CreateCommand($"""
             select json_build_object('type', 'Feature', 'properties', b.atributos, 'geometry', st_asgeojson(b.geom)::json)::text
-              from carta.imovel i join carta.{tabela} b on st_intersects(b.geom, i.geom)
-             where i.cod_imovel = $1
+              from carta.{tabela} b where st_intersects(b.geom, st_geomfromewkb($1))
             """);
-        cmd.Parameters.AddWithValue(cod);
+        cmd.Parameters.AddWithValue(contorno);
         var res = new JsonArray();
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct)) res.Add(JsonNode.Parse(r.GetString(0)));

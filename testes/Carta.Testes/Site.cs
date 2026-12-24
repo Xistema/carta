@@ -19,6 +19,14 @@ public sealed class Site : WebApplicationFactory<Program>, IAsyncLifetime
     public Func<HttpRequestMessage, CancellationToken, HttpResponseMessage>? Rede { get; set; }
     public NpgsqlDataSource Banco { get; } = NpgsqlDataSource.Create(Conexao);
 
+    /// <summary>Contorno guardado do imóvel, no formato que os cruzamentos recebem (EWKB).</summary>
+    public async Task<byte[]> Contorno(string cod)
+    {
+        await using var cmd = Banco.CreateCommand("select st_asewkb(geom) from carta.imovel where cod_imovel = $1");
+        cmd.Parameters.AddWithValue(cod);
+        return (byte[])(await cmd.ExecuteScalarAsync())!;
+    }
+
     static string MontarConexao()
     {
         if (Environment.GetEnvironmentVariable("CARTA_BANCO_TESTE") is { Length: > 0 } c) return c;

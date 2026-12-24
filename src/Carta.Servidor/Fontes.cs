@@ -19,15 +19,21 @@ public sealed class FonteCar(HttpClient http)
     /// <summary>Imóvel pelo código do CAR (UF-IBGE7-32 hex). Null se não existe na base pública.</summary>
     public async Task<JsonObject?> Imovel(string cod, CancellationToken ct)
     {
-        var fc = await GetFeature("iru", Campos, $"cod_imovel='{cod}'", null, ct);
+        var fc = (await GetFeature("iru", Campos, $"cod_imovel='{cod}'", null, ct))["features"]!.AsArray();
         return fc.Count > 0 ? fc[0]!.AsObject() : null;
     }
 
     /// <summary>Feições de uma camada que cruzam o retângulo (a interseção exata é feita no PostGIS).</summary>
-    public Task<JsonArray> NaCaixa(string camada, string campos, Caixa c, CancellationToken ct) =>
-        GetFeature(camada, campos + ",geom", $"BBOX(geom,{c})", 200, ct);
+    public async Task<(JsonArray Feicoes, bool Truncado)> NaCaixa(string camada, string campos, Caixa c, CancellationToken ct)
+    {
+        var no = await GetFeature(camada, campos + ",geom", $"BBOX(geom,{c})", Limite, ct);
+        return (no["features"]!.AsArray(), Resposta.Incompleta(no, Limite));
+    }
 
-    async Task<JsonArray> GetFeature(string camada, string campos, string filtro, int? maximo, CancellationToken ct)
+    /// <summary>Máximo de feições por consulta de camada.</summary>
+    public const int Limite = 200;
+
+    async Task<JsonObject> GetFeature(string camada, string campos, string filtro, int? maximo, CancellationToken ct)
     {
         var url = "geoserver/wfs?service=WFS&version=2.0.0&request=GetFeature&outputFormat=application/json&srsName=EPSG:4326"
             + $"&typeNames=consulta_publica:{camada}&propertyName={campos}&CQL_FILTER={Uri.EscapeDataString(filtro)}"
@@ -35,7 +41,7 @@ public sealed class FonteCar(HttpClient http)
         using var resp = await http.GetAsync(url, ct);
         resp.EnsureSuccessStatusCode();
         var corpo = await resp.Content.ReadAsStringAsync(ct);
-        return Resposta.Ler(corpo, $"SICAR ({camada})").Feicoes;
+        return Resposta.Ler(corpo, $"SICAR ({camada})", maximo is not null).No;
     }
 }
 
@@ -116,8 +122,7 @@ public sealed class FonteInpe(HttpClient http)
         resp.EnsureSuccessStatusCode();
         var corpo = await resp.Content.ReadAsStringAsync(ct);
         var (no, feicoes) = Resposta.Ler(corpo, $"INPE ({camada})", true);
-        // o GeoServer pode responder "unknown" ou omitir o total: aí a lista cheia conta como cortada
-        return (feicoes, no["numberMatched"] is JsonValue v && v.TryGetValue<int>(out var n) ? n > feicoes.Count : feicoes.Count >= Limite);
+        return (feicoes, Resposta.Incompleta(no, Limite));
     }
 }
 
@@ -185,6 +190,14 @@ static class Resposta
                 throw new FonteForaException($"{fonte}: feição sem contorno");
         }
         return (r, feicoes);
+    }
+
+    /// <summary>GeoServer: a lista foi cortada no limite pedido? Ele pode responder "unknown" ou omitir o total: aí a lista cheia conta
+    /// como cortada.</summary>
+    public static bool Incompleta(JsonObject no, int limite)
+    {
+        var lidas = no["features"]!.AsArray().Count;
+        return no["numberMatched"] is JsonValue v && v.TryGetValue<int>(out var n) ? n > lidas : lidas >= limite;
     }
 
     /// <summary>O ArcGIS avisa que cortou a lista no limite do serviço, na raiz ou em properties.</summary>

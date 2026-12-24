@@ -81,9 +81,12 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
     {
         const string titulo = "Área embargada pelo IBAMA";
         var segundoCar = Numero(p, "sobreposicao_area_embargada");
+        var oCar = TemNumero(p, "sobreposicao_area_embargada")
+            ? $"o CAR aponta {Regras.Hectares(segundoCar)} ha de sobreposição com área embargada"
+            : "o SICAR não informou a sobreposição com área embargada";
         if (geom is null)
             return new("embargo_ibama", titulo, segundoCar > 0 ? "impede" : "conferir",
-                $"Sem geometria do imóvel; o CAR aponta {segundoCar:0.####} ha embargados.", FonteCar.Nome, FonteCar.Link, null);
+                $"Sem geometria do imóvel; {oCar}.", FonteCar.Nome, FonteCar.Link, null) { NaoFeita = true };
 
         // um TAD pode vir em várias feições: vale a união delas
         var porTad = new List<(string Tad, JsonObject A, List<JsonNode> Geoms)>();
@@ -107,7 +110,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         {
             log.LogWarning(e, "IBAMA fora ao consultar {Cod}", cod);
             return new("embargo_ibama", titulo, segundoCar > 0 ? "impede" : "conferir",
-                $"Base do IBAMA indisponível agora; o CAR aponta {segundoCar:0.####} ha de sobreposição com área embargada.",
+                $"Base do IBAMA indisponível agora; {oCar}.",
                 FonteCar.Nome, FonteCar.Link, null) { FonteFora = true };
         }
 
@@ -126,7 +129,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                 ["processo"] = Texto(a, "num_processo"),
                 ["embargado"] = Texto(a, "nome_embargado"),
                 ["documento"] = DocumentoFiscal.Mascarar(Texto(a, "cpf_cnpj_embargado")),
-                ["areaEmbargadaHa"] = Numero(a, "qtd_area_embargada"),
+                ["areaEmbargadaHa"] = Arredondar(Numero(a, "qtd_area_embargada")),
                 ["sobreposicaoHa"] = Arredondar(inter),
             });
         }
@@ -144,7 +147,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             return Fazer("impede", $"{evid.Count} embargo(s) do IBAMA sobre {Regras.Hectares(cruz.Total)} ha do imóvel.{semArea}{aviso}");
         // o CAR aponta embargo e o cruzamento não achou: base incompleta ou contorno diferente, alguém precisa olhar
         if (segundoCar > 0)
-            return Fazer("conferir", $"O CAR aponta {segundoCar:0.####} ha de sobreposição com área embargada, mas nenhum embargo com contorno "
+            return Fazer("conferir", $"O CAR aponta {Regras.Hectares(segundoCar)} ha de sobreposição com área embargada, mas nenhum embargo com contorno "
                 + $"na base do IBAMA cruza o imóvel.{semArea}{aviso}");
         if (!TemNumero(p, "sobreposicao_area_embargada"))
             return Fazer("conferir", $"Nenhum embargo com contorno na base do IBAMA cruza o imóvel, mas o SICAR não informou a sobreposição com área embargada.{semArea}{aviso}")
@@ -247,7 +250,9 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
         {
             if (carga is not null) feicoes = await Bases.QueCruzamImovel(banco, "cnfp_base", contorno, ct);
             else (feicoes, truncado) = await cnfp.QueCruzam(geom, ct);
-            // a consulta já filtra o tipo; a conferência é de segurança
+            // a consulta já filtra o tipo; a conferência é de segurança. Sem o tipo não dá para saber se é B: descartar viraria "passa"
+            if (feicoes.Any(f => Texto(f!["properties"]!.AsObject(), "tipo") is null))
+                throw new FonteForaException("SFB (CNFP): floresta sem o tipo");
             feicoes = new JsonArray(feicoes.Where(f => Texto(f!["properties"]!.AsObject(), "tipo") == "TIPO B").Select(f => f!.DeepClone()).ToArray());
             cruz = await Cruzar(contorno, PorFeicao(feicoes), "SFB (CNFP)", ct);
         }
@@ -272,7 +277,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                 ["categoria"] = Texto(a, "categoria"),
                 ["uf"] = Texto(a, "uf"),
                 ["municipio"] = Texto(a, "municipio"),
-                ["areaFlorestaHa"] = Numero(a, "area_ha"),
+                ["areaFlorestaHa"] = Arredondar(Numero(a, "area_ha")),
                 ["sobreposicaoHa"] = Arredondar(inter),
             }));
         }
@@ -310,13 +315,16 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
 
         JsonArray? evid = null;
         var fora = false;
+        var incompleta = "";
         if (camada is not null && geom is not null)
         {
             try
             {
                 evid = new JsonArray();
-                var feicoes = await car.NaCaixa(camada, campos!, Caixa.De(geom), ct);
+                var (feicoes, truncado) = await car.NaCaixa(camada, campos!, Caixa.De(geom), ct);
                 var cruz = await Cruzar(contorno, PorFeicao(feicoes), $"SICAR ({camada})", ct);
+                // o resultado é o do SICAR; a lista das áreas é que pode estar faltando alguma
+                if (truncado || cruz.SemArea > 0) (fora, incompleta) = (true, " A lista das áreas sobrepostas veio incompleta do SICAR.");
                 for (var i = 0; i < feicoes.Count; i++)
                 {
                     var f = feicoes[i]!;
@@ -347,7 +355,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             ? $"O SICAR informa {Regras.Hectares(ha)} ha sobrepostos{nomes}, mais que a área do imóvel ({Regras.Hectares(areaImovel.Value)} ha):"
               + " na prática, o imóvel inteiro." + (camada is null ? " A camada de origem não é pública, então a sobreposição não foi recalculada aqui." : "")
             : $"{Regras.Hectares(ha)} ha sobrepostos{nomes}.";
-        return new(codigo, titulo, seHouver, detalhe + obs, FonteCar.Nome, FonteCar.Link, data, evid) { FonteFora = fora };
+        return new(codigo, titulo, seHouver, detalhe + obs + incompleta, FonteCar.Nome, FonteCar.Link, data, evid) { FonteFora = fora };
     }
 
     // ---------- banco ----------
@@ -523,5 +531,6 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
     static decimal Arredondar(decimal ha) => Math.Round(ha, 4);
     static readonly System.Globalization.CultureInfo Br = new("pt-BR");
     static bool TemNumero(JsonObject o, string k) => o[k] is JsonValue v && v.TryGetValue<double>(out _);
-    static decimal Numero(JsonObject o, string k) => o[k] is JsonValue v && v.TryGetValue<double>(out var d) ? Math.Round((decimal)d, 4) : 0;
+    /// <summary>O número como veio da fonte: arredondar antes da decisão faria um valor pequeno virar zero.</summary>
+    static decimal Numero(JsonObject o, string k) => o[k] is JsonValue v && v.TryGetValue<double>(out var d) ? (decimal)d : 0;
 }

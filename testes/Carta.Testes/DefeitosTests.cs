@@ -433,7 +433,7 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         {
             var pedido = await r.Content!.ReadAsStringAsync(ct);
             if (pedido.Contains("returnCountOnly=true")) return Json("""{"count":2}""");
-            return Json(pedido.Contains("resultOffset=0&") || pedido.Contains("resultOffset=1&")
+            return Json(!Uri.UnescapeDataString(pedido).Contains(">")
                 ? """{"features":[{"type":"Feature","geometry":null,"properties":{"objectid":7,"fid":7,"num_tad":"T276-7"}}]}"""
                 : """{"features":[]}""");
         }
@@ -556,6 +556,84 @@ public class DefeitosTests(Site site) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Floresta_sem_o_tipo_nao_e_descartada_em_silencio()
+    {
+        var corpo = $$$"""{"features":[{"type":"Feature","geometry":{{{QuadraA}}},"properties":{"fid":1,"nome":"X"}}]}""";
+        site.Rede = (r, ct) => r.RequestUri!.Host == "mapas.florestal.gov.br" ? Json(corpo) : Responder(r, ct);
+        var c = (await Avaliador().Avaliar(A, true, default))!.Checagens.Single(c => c.Codigo == "florestas_publicas");
+        Assert.Equal("conferir", c.Resultado);
+        Assert.True(c.FonteFora);
+    }
+
+    [Fact]
+    public async Task Sobreposicao_minima_do_sicar_nao_arredonda_para_zero()
+    {
+        embargadaCar = "0.00004";
+        outrasCar = SemOutras.Replace("indigena\":0", "indigena\":0.00004");
+        site.Rede = (r, ct) => r.RequestUri!.ToString().Contains("terra_indigena_imovel") ? Json("""{"features":[]}""") : Responder(r, ct);
+        var f = (await Avaliador().Avaliar(A, true, default))!;
+        Assert.Equal("impede", f.Checagens.Single(c => c.Codigo == "terra_indigena").Resultado);
+        Assert.Equal("conferir", f.Checagens.Single(c => c.Codigo == "embargo_ibama").Resultado);
+    }
+
+    [Theory]
+    [InlineData("null", "")]
+    [InlineData(Linha, "")]
+    [InlineData(null, ""","numberMatched":201""")]
+    [InlineData(null, null)]
+    public async Task Lista_de_areas_do_sicar_incompleta_e_avisada(string? contorno, string? total)
+    {
+        outrasCar = SemOutras.Replace("indigena\":0", "indigena\":5");
+        var completa = total is null;
+        var corpo = $$$"""{"features":[{"type":"Feature","geometry":{{{contorno ?? QuadraA}}},"properties":{"codigo":1,"nome":"TI Teste"}}]{{{total}}}}""";
+        site.Rede = (r, ct) => r.RequestUri!.ToString().Contains("terra_indigena_imovel") ? Json(corpo) : Responder(r, ct);
+        var c = (await Avaliador().Avaliar(A, true, default))!.Checagens.Single(c => c.Codigo == "terra_indigena");
+        Assert.Equal("impede", c.Resultado);
+        Assert.Equal(!completa, c.FonteFora);
+        if (completa) Assert.Contains("TI Teste", c.Detalhe);
+        else if (contorno != "null") Assert.Contains("incompleta", c.Detalhe);
+    }
+
+    [Fact]
+    public async Task Area_embargada_que_o_sicar_nao_informou_nao_aparece_como_zero()
+    {
+        embargadaCar = "null";
+        ibamaFora = true;
+        await Executar("update carta.carga set carregado_em = now() - interval '60 days' where base = 'ibama'");
+        foreach (var contorno in new[] { QuadraA, null })
+        {
+            imoveis[A] = contorno;
+            var c = (await Avaliador().Avaliar(A, true, default))!.Checagens.Single(c => c.Codigo == "embargo_ibama");
+            Assert.Equal("conferir", c.Resultado);
+            Assert.Contains("o SICAR não informou", c.Detalhe);
+        }
+    }
+
+    [Fact]
+    public async Task Carga_com_registro_excluido_no_meio_nao_pula_outro()
+    {
+        // páginas de 2: depois da primeira, a fonte exclui o registro 1; por deslocamento, o 3 seria pulado
+        using var http = new HttpClient(new Encolhe());
+        await Bases.CarregarIbama(site.Banco, http, default);
+        Assert.Equal(4L, await Contar("select count(*) from carta.ibama_base where objectid in (1, 2, 3, 4)"));
+    }
+
+    sealed class Encolhe : HttpMessageHandler
+    {
+        readonly List<int> ids = [1, 2, 3, 4];
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct)
+        {
+            var pedido = System.Web.HttpUtility.ParseQueryString(await r.Content!.ReadAsStringAsync(ct));
+            if (pedido["returnCountOnly"] == "true") return Json($$"""{"count":{{ids.Count}}}""");
+            var depois = pedido["where"]!.Split("> ") is [_, var u] ? int.Parse(u) : 0;
+            var pagina = ids.Where(i => i > depois).Skip(int.Parse(pedido["resultOffset"] ?? "0")).Take(2).ToList();
+            ids.Remove(1);
+            return Json($$"""{"features":[{{string.Join(",", pagina.Select(i =>
+                $$$"""{"type":"Feature","geometry":{{{QuadraB}}},"properties":{"objectid":{{{i}}},"num_tad":"T276-{{{i}}}"}}"""))}}]}""");
+        }
+    }
+
+    [Fact]
     public async Task Area_embargada_que_o_sicar_nao_informou_pede_conferencia()
     {
         embargadaCar = "null";
@@ -649,7 +727,7 @@ public class DefeitosTests(Site site) : IAsyncLifetime
         {
             var pedido = await r.Content!.ReadAsStringAsync(ct);
             return Json(pedido.Contains("returnCountOnly=true") ? $$"""{"count":{{total}}}"""
-                : pedido.Contains("resultOffset=0&") ? $$"""{"features":[{{feicoes}}]}""" : """{"features":[]}""");
+                : !Uri.UnescapeDataString(pedido).Contains(">") ? $$"""{"features":[{{feicoes}}]}""" : """{"features":[]}""");
         }
     }
 

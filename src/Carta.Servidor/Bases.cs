@@ -73,7 +73,8 @@ public static class Bases
             on conflict (fid) do nothing
             """, "delete from carta.cnfp_base", null, ct);
 
-    /// <summary>Baixa a camada inteira em páginas (ordenada pela chave) e troca o conteúdo da tabela numa transação. Aborta e mantém
+    /// <summary>Baixa a camada inteira em páginas, cada uma a partir da última chave recebida (com deslocamento, um
+    /// registro excluído na fonte no meio da carga faria pular outro), e troca o conteúdo da tabela numa transação. Aborta e mantém
     /// a carga anterior se a fonte anunciar zero registro ou se vierem menos registros distintos que o total anunciado
     /// (contado antes e depois: vale o menor, porque a fonte pode mudar durante a carga), menos contornos que <see cref="MinimoComContorno"/>
     /// ou uma queda de contornos maior que <see cref="QuedaMaxima"/>.</summary>
@@ -92,13 +93,12 @@ public static class Bases
             antes = await cmd.ExecuteScalarAsync(ct) as double?;
         await using (var del = new NpgsqlCommand(apagar, con, tx)) await del.ExecuteNonQueryAsync(ct);
         var gravados = 0; // conta o que entrou na tabela: página repetida pela fonte não pode completar o total no lugar da que faltou
-        var semNovidade = 0;
-        for (var offset = 0; ; )
+        for (long? ultima = null; ; )
         {
             var no = await Consultar(http, servico, new()
             {
-                ["where"] = where, ["outFields"] = campos, ["returnGeometry"] = "true", ["outSR"] = "4326", ["f"] = "geojson",
-                ["orderByFields"] = ordem, ["resultOffset"] = offset.ToString(), ["resultRecordCount"] = pagina.ToString(),
+                ["where"] = ultima is { } u ? $"({where}) and {ordem} > {u}" : where, ["outFields"] = campos, ["returnGeometry"] = "true", ["outSR"] = "4326", ["f"] = "geojson",
+                ["orderByFields"] = ordem, ["resultRecordCount"] = pagina.ToString(),
             }, ct);
             var feicoes = no["features"]!.AsArray();
             if (feicoes.Count == 0) break;
@@ -106,14 +106,13 @@ public static class Bases
             await using (var ins = new NpgsqlCommand(inserir, con, tx) { CommandTimeout = 300 })
             {
                 ins.Parameters.AddWithValue(no.ToJsonString());
-                var novos = await ins.ExecuteNonQueryAsync(ct);
-                gravados += novos;
-                semNovidade = novos == 0 ? semNovidade + 1 : 0;
+                gravados += await ins.ExecuteNonQueryAsync(ct);
             }
-            // fonte que ignora o deslocamento repete a mesma página para sempre, e a página vazia nunca chega
-            if (semNovidade >= 3)
+            var maior = feicoes.Max(f => f!["properties"]![ordem]!.GetValue<long>());
+            // fonte que ignora o filtro da chave repete a mesma página para sempre, e a página vazia nunca chega
+            if (maior <= ultima)
                 throw new InvalidOperationException($"{nome}: a fonte repete páginas ({gravados} de {total}); carga abortada, base anterior mantida.");
-            offset += feicoes.Count; // a fonte pode devolver menos que a página pedida: só para na página vazia
+            ultima = maior; // a fonte pode devolver menos que a página pedida: só para na página vazia
         }
         total = Math.Min(total, await Total());
         if (total <= 0 || gravados < total)

@@ -176,11 +176,20 @@ public static class Bases
         return res;
     }
 
-    /// <summary>Quantos embargos da base local não têm contorno que possa ser cruzado com um imóvel.</summary>
-    public static async Task<long> IbamaSemContorno(NpgsqlDataSource banco, CancellationToken ct)
+    /// <summary>Quantos embargos da base local não têm contorno que possa ser cruzado com um imóvel; null se a contagem falhar:
+    /// ela só alimenta o aviso da ficha, que nesse caso sai sem o número.</summary>
+    public static async Task<long?> IbamaSemContorno(NpgsqlDataSource banco, ILogger log, CancellationToken ct)
     {
-        await using var cmd = banco.CreateCommand("select count(*) from carta.ibama_base where geom is null");
-        return (long)(await cmd.ExecuteScalarAsync(ct))!;
+        try
+        {
+            await using var cmd = banco.CreateCommand("select count(*) from carta.ibama_base where geom is null");
+            return (long)(await cmd.ExecuteScalarAsync(ct))!;
+        }
+        catch (NpgsqlException e)
+        {
+            log.LogWarning(e, "Contagem dos embargos sem contorno falhou");
+            return null;
+        }
     }
 
     /// <summary>Embargos da base local em nome do documento (sem geometria).</summary>

@@ -14,6 +14,10 @@ public sealed record Checagem(string Codigo, string Titulo, string Resultado, st
     /// <summary>A checagem não pôde ser feita por falta de dado do imóvel (bioma não informado ou desconhecido). Não aparece na resposta.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool NaoFeita { get; init; }
+
+    /// <summary>Limite da checagem que quem lê só o resumo da ficha precisa saber. Entra no resumo; não aparece na resposta como campo.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? AvisoNoResumo { get; init; }
 }
 
 public sealed record Ficha(

@@ -702,6 +702,52 @@ public class DefeitosTests(Site site) : IAsyncLifetime
             + "deste cruzamento: confira também pelo CPF/CNPJ do produtor.", c.Detalhe);
     }
 
+    const string AvisoSemContorno = "Parte dos embargos do IBAMA é publicada sem contorno e não aparece neste cruzamento: confira também pelo CPF ou CNPJ do produtor.";
+
+    /// <summary>Resumo da ficha do painel e o texto do laudo em PDF, sem espaços nem quebras (o PDF parte as linhas).</summary>
+    async Task<(string Resultado, string Resumo, string Pdf)> TelaEPdf()
+    {
+        using var c = Cliente();
+        var f = JsonNode.Parse(await c.GetStringAsync($"/p/car/{A}"))!;
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(await c.GetByteArrayAsync($"/p/car/{A}/laudo.pdf"));
+        return (f["resultado"]!.ToString(), f["resumo"]!.ToString(), Junto(string.Concat(pdf.GetPages().Select(p => p.Text))));
+    }
+
+    static string Junto(string s) => string.Concat(s.Where(ch => !char.IsWhiteSpace(ch)));
+
+    [Theory]
+    [InlineData("há", true)]
+    [InlineData("não há", false)]
+    [InlineData("contagem indisponível", true)]
+    public async Task Resumo_da_tela_e_do_pdf_avisam_dos_embargos_sem_contorno(string caso, bool avisa)
+    {
+        if (caso == "há") await Executar("insert into carta.ibama_base (objectid, tad, atributos) values (5, 'T276-5', '{}')");
+        // sem carga vigente a consulta vai direto ao IBAMA, e não há base local em que contar
+        if (caso == "contagem indisponível") await Executar("update carta.carga set registros = 0 where base = 'ibama'");
+        var (resultado, resumo, pdf) = await TelaEPdf();
+        Assert.Equal("apto", resultado);
+        Assert.Equal("Sem impedimento nas checagens disponíveis." + (avisa ? " " + AvisoSemContorno : ""), resumo);
+        Assert.Contains(Junto("Sem impedimento nas checagens disponíveis."), pdf);
+        Assert.Equal(avisa, pdf.Contains(Junto(AvisoSemContorno)));
+    }
+
+    [Fact]
+    public async Task Resumo_com_embargo_achado_nao_repete_o_aviso()
+    {
+        await Embargo(1, "T276-1", QuadraA);
+        await Executar("insert into carta.ibama_base (objectid, tad, atributos) values (5, 'T276-5', '{}')");
+        var (resultado, resumo, _) = await TelaEPdf();
+        Assert.Equal("impedido", resultado);
+        Assert.Equal("Motivo: Área embargada pelo IBAMA.", resumo);
+    }
+
+    [Fact]
+    public async Task Contagem_que_falha_no_banco_nao_derruba_a_ficha()
+    {
+        await using var fora = Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Database=x;Username=x;Timeout=2");
+        Assert.Null(await Bases.IbamaSemContorno(fora, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, default));
+    }
+
     [Theory]
     [InlineData("ibama", 7, false)]
     [InlineData("ibama", 8, true)]

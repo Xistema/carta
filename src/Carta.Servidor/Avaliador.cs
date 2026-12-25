@@ -75,6 +75,10 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             txt + (analise is null ? "" : $"; análise: {analise}") + ".", FonteCar.Nome, FonteCar.Link, data);
     }
 
+    /// <summary>Vai no resumo da ficha quando a checagem passa: sem ele, quem lê só o resumo não saberia o que ficou de fora.</summary>
+    const string AvisoSemContorno = "Parte dos embargos do IBAMA é publicada sem contorno e não aparece neste cruzamento: "
+        + "confira também pelo CPF ou CNPJ do produtor.";
+
     /// <summary>Embargos do IBAMA sobre o imóvel; os que entram na ficha vão também para <paramref name="noMapa"/>.</summary>
     async Task<Checagem> ChecarEmbargos(string cod, JsonObject p, JsonNode? geom, byte[] contorno,
         List<(string Tad, List<JsonNode> Geoms)> noMapa, CancellationToken ct)
@@ -139,7 +143,7 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
                 { FonteFora = cruz.SemArea > 0 };
         var semArea = cruz.SemArea > 0 ? $" {cruz.SemArea} embargo(s) devolvido(s) pelo IBAMA vieram com contorno sem área e não puderam ser cruzados." : "";
         // parte dos embargos é publicada sem contorno (15% em 24/12/2026): nenhum cruzamento os encontra, e a ficha tem de dizer isso
-        var semContorno = carga is null ? null : (long?)await Bases.IbamaSemContorno(banco, ct);
+        var semContorno = carga is null ? null : await Bases.IbamaSemContorno(banco, log, ct);
         var aviso = semContorno == 0 ? "" : " Sem contorno publicado, "
             + (semContorno is { } n ? $"{n.ToString("N0", Br)} embargo(s) da base ficam" : "parte dos embargos do IBAMA fica")
             + " fora deste cruzamento: confira também pelo CPF/CNPJ do produtor.";
@@ -153,7 +157,8 @@ public sealed class Avaliador(NpgsqlDataSource banco, FonteCar car, FonteIbama i
             return Fazer("conferir", $"Nenhum embargo com contorno na base do IBAMA cruza o imóvel, mas o SICAR não informou a sobreposição com área embargada.{semArea}{aviso}")
                 with { NaoFeita = true };
         return Fazer(cruz.SemArea > 0 ? "conferir" : "passa",
-            (aviso == "" ? "Nenhum embargo do IBAMA cruza o imóvel." : "Nenhum embargo do IBAMA com contorno publicado cruza o imóvel.") + semArea + aviso);
+            (aviso == "" ? "Nenhum embargo do IBAMA cruza o imóvel." : "Nenhum embargo do IBAMA com contorno publicado cruza o imóvel.") + semArea + aviso)
+            with { AvisoNoResumo = aviso == "" || cruz.SemArea > 0 ? null : AvisoSemContorno };
     }
 
     /// <summary>PRODES ou DETER: feições do INPE que cruzam o imóvel, com a sobreposição calculada no PostGIS.

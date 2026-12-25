@@ -29,16 +29,17 @@ public static class Regras
     };
 
     /// <summary>Algum "impede" torna o imóvel impedido; sem impedimento, algum "conferir" pede conferência; senão, apto.
-    /// "sem_dado" não muda o resultado (aparece em NaoVerificados).</summary>
+    /// "sem_dado" não muda o resultado (aparece em NaoVerificados). Os avisos das checagens vão no fim do resumo e também não o mudam.</summary>
     public static (string Resultado, string Resumo) Resultado(IReadOnlyCollection<Checagem> checagens)
     {
         var impede = checagens.Where(c => c.Resultado == "impede").ToList();
         var conferir = checagens.Where(c => c.Resultado == "conferir").ToList();
-        return impede.Count > 0
+        var (resultado, resumo) = impede.Count > 0
             ? ("impedido", "Motivo: " + string.Join("; ", impede.Select(c => c.Titulo)) + ".")
             : conferir.Count > 0
                 ? ("conferir", "Sem impedimento automático; conferir: " + string.Join("; ", conferir.Select(c => c.Titulo)) + ".")
                 : ("apto", "Sem impedimento nas checagens disponíveis.");
+        return (resultado, string.Join(" ", checagens.Select(c => c.AvisoNoResumo).OfType<string>().Prepend(resumo)));
     }
 
     // códigos de bioma do SICAR, conferidos por amostra em 19/12/2026: Manaus 1, Rio Verde/GO 2, Curitiba e Campinas 3,

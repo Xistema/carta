@@ -24,6 +24,8 @@ CNFP: as florestas tipo B ficam numa cópia local (`carta.cnfp_base`), recarrega
 
 Checagem que não pôde ser feita (INPE, SFB ou IBAMA fora do ar, ou bioma não informado ou desconhecido) sai "conferir", e o imóvel nunca fica "apto" por falta dela. O mesmo vale quando o CAR aponta embargo e nenhum da base do IBAMA cruza o imóvel.
 
+O IBAMA publica parte dos embargos sem contorno, e esses não têm como ser cruzados com o imóvel. Quando a checagem de embargo passa, ela continua "passa", mas o resumo da ficha (tela, API e laudo) avisa disso e manda conferir também pelo CPF ou CNPJ do produtor. O aviso só não sai se todos os embargos da base local tiverem contorno.
+
 PRODES e DETER: a camada vem do bioma informado pelo SICAR; busca por caixa (BBOX) do imóvel, no máximo 2000 feições por consulta (se passar, a ficha avisa), e a interseção exata é feita no PostGIS. Sem cruzamento = passa; base do INPE fora do ar = conferir. A ficha lista as 50 ocorrências mais recentes.
 
 Data de cada checagem ("consulta em" no laudo): o dia em que a fonte foi consultada; nas bases guardadas no PostGIS, o dia em que a cópia foi baixada. A data de cada embargo, imagem do PRODES ou alerta do DETER vai nas evidências. O laudo sai com `Cache-Control: no-store` (o Cloudflare guarda `.pdf` por padrão).
@@ -61,7 +63,7 @@ Cadastro de empregadores do MTE (carga inicial e a cada atualização da lista, 
 dotnet run --project src/Carta.Servidor --no-launch-profile -- carregar-mte
 ```
 
-Bases nacionais guardadas no PostGIS (a ficha consulta a cópia local e só vai à fonte se a carga tiver vencido: IBAMA 3 dias, CNFP 15 dias). Cada comando baixa a camada inteira em páginas do ArcGIS e troca o conteúdo numa transação; se vier menos de 98% do total anunciado, aborta e mantém a carga anterior:
+Bases nacionais guardadas no PostGIS (a ficha consulta a cópia local e só vai à fonte se a carga tiver vencido: IBAMA 3 dias, CNFP 15 dias). Cada comando baixa a camada inteira em páginas do ArcGIS e troca o conteúdo numa transação; se vierem menos registros que o total anunciado, contornos de menos (mínimo de 80% no IBAMA e 100% no CNFP) ou uma queda de mais de 1 ponto percentual na parte com contorno, aborta e mantém a carga anterior:
 
 ```bash
 dotnet run --project src/Carta.Servidor --no-launch-profile -- carregar-ibama   # embargos do IBAMA (PAMGIA), ~92 mil áreas; diário
